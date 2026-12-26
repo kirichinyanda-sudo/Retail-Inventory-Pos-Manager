@@ -31,6 +31,7 @@ import {
   CommissionDispatch,
   CommissionSeller,
   Customer,
+  CustomerReturn,
   CustomerTransaction,
   Department,
   ExpenseCode,
@@ -52,6 +53,7 @@ import {
   StockwalkReport,
   SubscriptionState,
   Supplier,
+  SupplierReturn,
   SupplierTransaction,
   TillRegister,
 } from '../types/retail';
@@ -336,6 +338,8 @@ export interface RetailCloudPayload {
   commissionSellers?: CommissionSeller[];
   commissionDispatches?: CommissionDispatch[];
   balanceAdjustments?: BalanceAdjustmentRecord[];
+  supplierReturns?: SupplierReturn[];
+  customerReturns?: CustomerReturn[];
   notifications?: AppNotification[];
 }
 
@@ -661,6 +665,14 @@ export function mergeWithConflictResolution(
       local.balanceAdjustments || [],
       remote.balanceAdjustments || []
     ).sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime()),
+    supplierReturns: mergeByLatestUpdatedAt(
+      local.supplierReturns || [],
+      remote.supplierReturns || []
+    ).sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime()),
+    customerReturns: mergeByLatestUpdatedAt(
+      local.customerReturns || [],
+      remote.customerReturns || []
+    ).sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime()),
     notifications: mergeNotifications(local.notifications || [], remote.notifications || []),
   };
 
@@ -845,6 +857,8 @@ export async function syncShopToCloud(
     pushCollection('commissionSellers', payload.commissionSellers || []);
     pushCollection('commissionDispatches', payload.commissionDispatches || []);
     pushCollection('balanceAdjustments', payload.balanceAdjustments || []);
+    pushCollection('supplierReturns', payload.supplierReturns || []);
+    pushCollection('customerReturns', payload.customerReturns || []);
 
     deletions.forEach((d) => {
       ops.push({
@@ -996,6 +1010,8 @@ export async function pullShopFromCloud(
       commissionSellers,
       commissionDispatches,
       balanceAdjustments,
+      supplierReturns,
+      customerReturns,
     ] = await Promise.all([
       querySubCollectionByShopCode<StaffUser>(safeShopId, 'staff', activeCode, allowLegacyUnstamped),
       querySubCollectionByShopCode<Department>(safeShopId, 'departments', activeCode, allowLegacyUnstamped),
@@ -1018,6 +1034,8 @@ export async function pullShopFromCloud(
       querySubCollectionByShopCode<CommissionSeller>(safeShopId, 'commissionSellers', activeCode, allowLegacyUnstamped),
       querySubCollectionByShopCode<CommissionDispatch>(safeShopId, 'commissionDispatches', activeCode, allowLegacyUnstamped),
       querySubCollectionByShopCode<BalanceAdjustmentRecord>(safeShopId, 'balanceAdjustments', activeCode, allowLegacyUnstamped),
+      querySubCollectionByShopCode<SupplierReturn>(safeShopId, 'supplierReturns', activeCode, allowLegacyUnstamped),
+      querySubCollectionByShopCode<CustomerReturn>(safeShopId, 'customerReturns', activeCode, allowLegacyUnstamped),
     ]);
 
     const now = new Date();
@@ -1054,6 +1072,7 @@ export async function pullShopFromCloud(
         openingBalancesUnlockedAt: rootData.openingBalancesUnlockedAt || '',
         openingBalancesUnlockedBy: rootData.openingBalancesUnlockedBy || '',
         allowNegativeStock: Boolean(rootData.allowNegativeStock),
+        cashRefundManagerPinLimitUsd: Number(rootData.cashRefundManagerPinLimitUsd ?? 20),
         visibleReports: Array.isArray(rootData.visibleReports)
           ? rootData.visibleReports.filter((r): r is string => typeof r === 'string')
           : [],
@@ -1099,6 +1118,8 @@ export async function pullShopFromCloud(
       commissionSellers,
       commissionDispatches,
       balanceAdjustments,
+      supplierReturns,
+      customerReturns,
       notifications: Array.isArray(rootData.notifications)
         ? (rootData.notifications as AppNotification[])
         : [],
@@ -1230,6 +1251,8 @@ export function subscribeToShopRealtime(
     watchCol('commissionSellers'),
     watchCol('commissionDispatches'),
     watchCol('balanceAdjustments'),
+    watchCol('supplierReturns'),
+    watchCol('customerReturns'),
   ];
 
   return () => {
@@ -1256,6 +1279,8 @@ const OPERATIONAL_SUBCOLLECTIONS = [
   'expenses',
   'commissionSellers',
   'commissionDispatches',
+  'supplierReturns',
+  'customerReturns',
 ] as const;
 
 export async function clearShopOperationalDataInCloud(

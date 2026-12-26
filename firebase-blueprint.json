@@ -20,6 +20,7 @@
         "autoBackupDaily": { "type": "boolean" },
         "expenseApprovalMode": { "type": "string", "maxLength": 32 },
         "expenseApprovalLimitUsd": { "type": "number" },
+        "cashRefundManagerPinLimitUsd": { "type": "number" },
         "openingCapitalUsd": { "type": "number" },
         "openingCashUsd": { "type": "number" },
         "openingBankUsd": { "type": "number" },
@@ -173,6 +174,14 @@
     "/shops/{shopId}/balanceAdjustments/{docId}": {
       "schema": { "$ref": "#/entities/ShopRecord" },
       "description": "Permanent immutable Balance Sheet opening locks, adjustments, approvals, and reversals."
+    },
+    "/shops/{shopId}/supplierReturns/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Supplier returns and credit notes (CN-001) linked to GRVs."
+    },
+    "/shops/{shopId}/customerReturns/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Customer POS returns (RTN-001) and credit notes (PCN-001)."
     }
   }
 }

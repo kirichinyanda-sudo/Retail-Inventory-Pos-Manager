@@ -4,11 +4,14 @@ import {
   Barcode,
   PackageCheck,
   Plus,
+  RotateCcw,
   Trash2,
   X,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
 import { GrnLine, GrnRecord, Product } from '../../types/retail';
+import { computeSupplierDebtSummaries } from '../../utils/supplierDebt';
+import { SupplierReturnsView } from './SupplierReturnsView';
 import { downloadGrnToExcel } from '../../utils/excelExport';
 import {
   computeGrossProfitStats,
@@ -62,12 +65,17 @@ export const GrnManager: React.FC = () => {
     purchaseOrders,
     grns,
     supplierTransactions,
+    supplierReturns,
     shopProfile,
     addProduct,
     createGrn,
     checkProductLimit,
     openPaywall,
   } = useRetail();
+
+  const [grvSubTab, setGrvSubTab] = useState<'GRVS' | 'RETURNS'>('GRVS');
+  const [returnInitialGrnId, setReturnInitialGrnId] = useState('');
+  const [applyCreditEnabled, setApplyCreditEnabled] = useState(false);
 
   const [selectedPoId, setSelectedPoId] = useState('');
   const [supplierId, setSupplierId] = useState('');
@@ -95,6 +103,15 @@ export const GrnManager: React.FC = () => {
 
   // Detail modal
   const [detailGrn, setDetailGrn] = useState<GrnRecord | null>(null);
+
+  const selectedSupplierSummary = useMemo(() => {
+    if (!supplierId) return null;
+    const supp = suppliers.find((s) => s.id === supplierId);
+    if (!supp) return null;
+    return (
+      computeSupplierDebtSummaries([supp], grns, supplierTransactions, supplierReturns)[0] || null
+    );
+  }, [supplierId, suppliers, grns, supplierTransactions, supplierReturns]);
 
   const productMap = useMemo(() => {
     const map = new Map<string, Product>();
@@ -498,6 +515,11 @@ export const GrnManager: React.FC = () => {
     );
 
     const supp = suppliers.find((s) => s.id === supplierId);
+    const availableCredit = selectedSupplierSummary?.creditAvailableUsd || 0;
+    const creditAppliedUsd =
+      applyCreditEnabled && availableCredit > 0
+        ? round2(Math.min(availableCredit, totalCostUsd))
+        : 0;
     try {
       const grn = createGrn({
         poId: selectedPoId,
@@ -506,9 +528,10 @@ export const GrnManager: React.FC = () => {
         supplierName: supp?.name || 'Direct Supplier',
         paymentType,
         paymentReference: paymentReference.trim(),
+        creditAppliedUsd,
         paidUsd:
           paymentType === 'CASH'
-            ? totalCostUsd
+            ? Math.max(0, totalCostUsd - creditAppliedUsd)
             : paymentType === 'CREDIT'
             ? 0
             : Number(paidInput) || 0,
@@ -520,8 +543,11 @@ export const GrnManager: React.FC = () => {
       setInvoiceNumber('');
       setPaidInput('');
       setPaymentReference('');
+      setApplyCreditEnabled(false);
       setBanner(
-        `Posted ${grn.grnNumber}. Added ${totalUnitsAdded} units to stock & updated product selling prices.`
+        `Posted ${grn.grnNumber}. Added ${totalUnitsAdded} units to stock${
+          creditAppliedUsd > 0 ? ` · Applied ${formatUsd(creditAppliedUsd)} supplier credit` : ''
+        }.`
       );
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to finalise GRV.');
@@ -552,16 +578,48 @@ export const GrnManager: React.FC = () => {
           detailGrn ? 'print:hidden ' : ''
         }flex flex-col h-screen max-h-full print:h-auto print:overflow-visible`}
       >
-        <div className="shrink-0 flex items-center justify-between gap-2 pb-2">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 pb-2">
           <div>
             <h1 className="text-[18px] font-bold text-white">Receive Stock (GRV)</h1>
             <p className="text-[12px] text-neutral-400">
-              Scan barcode or select products, adjust Markup % &amp; Selling Price, and post stock
+              Receive stock vouchers or issue supplier returns &amp; credit notes
             </p>
           </div>
-          <HelpManualButton sectionId="stock-grv" />
+          <div className="flex items-center gap-2">
+            <div className="flex bg-neutral-900 border border-neutral-800 rounded-xl p-0.5 text-[11px] font-bold">
+              <button
+                type="button"
+                onClick={() => setGrvSubTab('GRVS')}
+                className={`px-2.5 py-1.5 rounded-lg cursor-pointer ${
+                  grvSubTab === 'GRVS' ? 'bg-emerald-600 text-white' : 'text-neutral-300'
+                }`}
+              >
+                GRVs
+              </button>
+              <button
+                type="button"
+                onClick={() => setGrvSubTab('RETURNS')}
+                className={`px-2.5 py-1.5 rounded-lg cursor-pointer flex items-center gap-1 ${
+                  grvSubTab === 'RETURNS' ? 'bg-amber-600 text-white' : 'text-neutral-300'
+                }`}
+              >
+                <RotateCcw className="w-3 h-3" />
+                Returns / CN
+              </button>
+            </div>
+            <HelpManualButton sectionId="stock-grv" />
+          </div>
         </div>
 
+        {grvSubTab === 'RETURNS' ? (
+          <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 pb-4">
+            <SupplierReturnsView
+              embedded
+              initialGrnId={returnInitialGrnId}
+              onClearInitialGrn={() => setReturnInitialGrnId('')}
+            />
+          </div>
+        ) : (
         <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-0.5 pb-3">
 
         {limitUpgradePrompt && (
@@ -1028,6 +1086,26 @@ export const GrnManager: React.FC = () => {
             </div>
           </div>
 
+          {selectedSupplierSummary && selectedSupplierSummary.creditAvailableUsd > 0.005 && (
+            <label className="flex items-center justify-between gap-2 bg-emerald-950/40 border border-emerald-700/60 rounded-xl px-3 py-2 cursor-pointer text-[12px]">
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={applyCreditEnabled}
+                  onChange={(e) => setApplyCreditEnabled(e.target.checked)}
+                  className="accent-emerald-500 w-4 h-4"
+                />
+                <span className="text-emerald-200 font-semibold">
+                  Apply available supplier credit balance ({formatUsd(selectedSupplierSummary.creditAvailableUsd)})
+                </span>
+              </div>
+              {applyCreditEnabled && totalCostUsd > 0 && (
+                <span className="font-mono font-bold text-emerald-400">
+                  -{formatUsd(Math.min(selectedSupplierSummary.creditAvailableUsd, totalCostUsd))}
+                </span>
+              )}
+            </label>
+          )}
         </form>
 
         {/* Live Search Panel */}
@@ -1100,7 +1178,9 @@ export const GrnManager: React.FC = () => {
           )}
         </div>
         </div>
+        )}
 
+        {grvSubTab === 'GRVS' && (
         <FixedTotalsBar
           errorMessage={
             formError ||
@@ -1132,6 +1212,7 @@ export const GrnManager: React.FC = () => {
           actionIcon={<PackageCheck className="w-4 h-4" />}
           onAction={() => handleSubmitGrv()}
         />
+        )}
       </div>
 
       <BarcodeScannerModal
@@ -1332,6 +1413,21 @@ export const GrnManager: React.FC = () => {
                   {detailMetrics.totalGpPct.toFixed(1)}%
                 </div>
               </div>
+            </div>
+            <div className="print:hidden flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-neutral-800">
+              <button
+                type="button"
+                onClick={() => {
+                  const targetGrnId = detailGrn.id;
+                  setDetailGrn(null);
+                  setReturnInitialGrnId(targetGrnId);
+                  setGrvSubTab('RETURNS');
+                }}
+                className="min-h-[40px] px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Return Items / Credit Note
+              </button>
             </div>
           </div>
         </div>

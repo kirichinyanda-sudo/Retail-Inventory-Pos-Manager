@@ -52,6 +52,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     customerTransactions,
     suppliers,
     grns,
+    supplierReturns,
+    customerReturns,
     supplierTransactions,
     shifts,
     activeShift,
@@ -78,8 +80,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const todayStr = toLocalDateKey(new Date().toISOString());
   const todaySales = sales.filter((s) => toLocalDateKey(s.createdAt) === todayStr);
-  const todayRevenueUsd = round2(todaySales.reduce((sum, s) => sum + s.totalUsd, 0));
-  const todayProfitUsd = round2(todaySales.reduce((sum, s) => sum + s.profitUsd, 0));
+  const todayReturns = customerReturns.filter(
+    (r) => r.status === 'COMPLETED' && toLocalDateKey(r.createdAt) === todayStr
+  );
+  const todayReturnsUsd = round2(
+    todayReturns.reduce((sum, r) => sum + (Number(r.totalReturnUsd) || 0), 0)
+  );
+  const todayReturnsProfitUsd = round2(
+    todayReturns.reduce((sum, r) => sum + (Number(r.totalProfitReversedUsd) || 0), 0)
+  );
+  const todayRevenueUsd = round2(
+    todaySales.reduce((sum, s) => sum + s.totalUsd, 0) - todayReturnsUsd
+  );
+  const todayProfitUsd = round2(
+    todaySales.reduce((sum, s) => sum + s.profitUsd, 0) - todayReturnsProfitUsd
+  );
 
   const totalUnits = round2(products.reduce((sum, p) => sum + p.stockUnits, 0));
   const inventoryValueUsd = round2(
@@ -101,7 +116,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   });
   const customerOwedUsd = customerDebtReport.totals.closingBalance;
   const supplierDebtUsd = round2(
-    computeSupplierDebtSummaries(suppliers, grns, supplierTransactions).reduce(
+    computeSupplierDebtSummaries(suppliers, grns, supplierTransactions, supplierReturns).reduce(
       (sum, s) => sum + s.outstandingDebtUsd,
       0
     )
@@ -368,7 +383,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {formatUsd(todayRevenueUsd)}
           </span>
           <span className="text-[11px] text-neutral-500 block truncate">
-            {todaySales.length} {todaySales.length === 1 ? 'receipt' : 'receipts'}
+            {todayReturnsUsd > 0
+              ? `Net (less ${formatUsd(todayReturnsUsd)} returns)`
+              : `${todaySales.length} ${todaySales.length === 1 ? 'receipt' : 'receipts'}`}
           </span>
         </div>
 

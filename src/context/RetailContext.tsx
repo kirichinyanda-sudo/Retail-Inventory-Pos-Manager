@@ -15,6 +15,9 @@ import {
   CommissionSeller,
   CurrencyCode,
   Customer,
+  CustomerReturn,
+  CustomerReturnLine,
+  CustomerReturnRefundMethod,
   CustomerTransaction,
   DEFAULT_CATEGORIES,
   Department,
@@ -59,6 +62,9 @@ import {
   StockwalkReport,
   SubscriptionState,
   Supplier,
+  SupplierReturn,
+  SupplierReturnLine,
+  SupplierReturnStatus,
   SupplierTransaction,
   SyncLogEntry,
   TillRegister,
@@ -92,6 +98,14 @@ import {
   getDispatchLineRemainingQty,
   getDispatchOutstandingValueUsd,
 } from '../utils/commissionUtils';
+import {
+  generateNextCreditNoteNumber,
+  generateNextCustomerCreditNoteNumber,
+  generateNextCustomerReturnNumber,
+  getGrnProductRemainingUnits,
+  getSaleProductRemainingUnits,
+} from '../utils/returnsUtils';
+import { computeSupplierDebtSummaries } from '../utils/supplierDebt';
 import { computeCashFlowStatement } from '../utils/financialReports';
 import { getTodayLocalDateKey, toLocalDateKey } from '../utils/stockReport';
 import {
@@ -182,6 +196,8 @@ interface WorkspacePersistedState {
   supplierTransactions: SupplierTransaction[];
   purchaseOrders: PurchaseOrder[];
   grns: GrnRecord[];
+  supplierReturns: SupplierReturn[];
+  customerReturns: CustomerReturn[];
   stockwalks: StockwalkReport[];
   stockAdjustments: StockAdjustment[];
   promotions: Promotion[];
@@ -332,6 +348,8 @@ function createEmptyWorkspace(): WorkspacePersistedState {
     supplierTransactions: [],
     purchaseOrders: [],
     grns: [],
+    supplierReturns: [],
+    customerReturns: [],
     stockwalks: [],
     stockAdjustments: [],
     promotions: [],
@@ -395,6 +413,8 @@ function loadSavedWorkspace(): WorkspacePersistedState {
         : [],
       purchaseOrders: Array.isArray(parsed.purchaseOrders) ? parsed.purchaseOrders : [],
       grns: Array.isArray(parsed.grns) ? parsed.grns : [],
+      supplierReturns: Array.isArray(parsed.supplierReturns) ? parsed.supplierReturns : [],
+      customerReturns: Array.isArray(parsed.customerReturns) ? parsed.customerReturns : [],
       stockwalks: Array.isArray(parsed.stockwalks) ? parsed.stockwalks : [],
       stockAdjustments: Array.isArray(parsed.stockAdjustments) ? parsed.stockAdjustments : [],
       promotions: Array.isArray(parsed.promotions) ? parsed.promotions : [],
@@ -477,6 +497,8 @@ interface RetailContextValue {
   supplierTransactions: SupplierTransaction[];
   purchaseOrders: PurchaseOrder[];
   grns: GrnRecord[];
+  supplierReturns: SupplierReturn[];
+  customerReturns: CustomerReturn[];
   stockwalks: StockwalkReport[];
   stockAdjustments: StockAdjustment[];
   promotions: Promotion[];
@@ -764,8 +786,50 @@ interface RetailContextValue {
     paymentType: 'CASH' | 'CREDIT' | 'PARTIAL';
     paymentReference?: string;
     paidUsd: number;
+    creditAppliedUsd?: number;
     items: GrnLine[];
   }) => GrnRecord;
+
+  // Supplier Returns / Credit Notes & Customer Returns
+  verifyManagerPin: (pin: string) => { ok: boolean; user?: StaffUser; error?: string };
+  createSupplierReturn: (params: {
+    grnId: string;
+    items: SupplierReturnLine[];
+    notes?: string;
+    photoDataUrl?: string;
+    status: SupplierReturnStatus;
+    managerPin?: string;
+    allowNegativeStock?: boolean;
+  }) => { ok: boolean; supplierReturn?: SupplierReturn; needsManagerPin?: boolean; error?: string };
+  completeSupplierReturn: (
+    returnId: string,
+    options?: { managerPin?: string; allowNegativeStock?: boolean }
+  ) => { ok: boolean; supplierReturn?: SupplierReturn; needsManagerPin?: boolean; error?: string };
+  cancelSupplierReturn: (
+    returnId: string,
+    reason: string
+  ) => { ok: boolean; error?: string };
+  createCustomerReturn: (params: {
+    saleId?: string;
+    originalReceiptNumber?: string;
+    isNoReceipt?: boolean;
+    customerId?: string;
+    customerName?: string;
+    items: CustomerReturnLine[];
+    refundMethod: CustomerReturnRefundMethod;
+    refundReference?: string;
+    managerPin?: string;
+    notes?: string;
+  }) => { ok: boolean; customerReturn?: CustomerReturn; needsManagerPin?: boolean; error?: string };
+  linkExchangeReturnToSale: (
+    returnId: string,
+    saleId: string,
+    receiptNumber: string
+  ) => void;
+  cancelCustomerReturn: (
+    returnId: string,
+    reason: string
+  ) => { ok: boolean; error?: string };
 
   // Stockwalk & Stock Adjustments
   saveStockwalkReport: (params: {
@@ -3979,6 +4043,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       paymentType,
       paymentReference = '',
       paidUsd,
+      creditAppliedUsd = 0,
       items,
     }: {
       poId?: string;
@@ -3988,6 +4053,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       paymentType: 'CASH' | 'CREDIT' | 'PARTIAL';
       paymentReference?: string;
       paidUsd: number;
+      creditAppliedUsd?: number;
       items: GrnLine[];
     }): GrnRecord => {
       const cleanInvoiceNumber = (invoiceNumber || '').trim();
@@ -4005,13 +4071,15 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const now = new Date().toISOString();
       const totalCostUsd = round2(items.reduce((s, it) => s + it.lineTotalUsd, 0));
+      const safeCreditApplied = round2(Math.min(totalCostUsd, Math.max(0, Number(creditAppliedUsd) || 0)));
+      const afterCreditDue = round2(Math.max(0, totalCostUsd - safeCreditApplied));
       const safePaid =
         paymentType === 'CASH'
-          ? totalCostUsd
+          ? afterCreditDue
           : paymentType === 'CREDIT'
           ? 0
-          : round2(Math.min(totalCostUsd, Math.max(0, paidUsd)));
-      const creditBalanceUsd = round2(Math.max(0, totalCostUsd - safePaid));
+          : round2(Math.min(afterCreditDue, Math.max(0, paidUsd)));
+      const creditBalanceUsd = round2(Math.max(0, totalCostUsd - safeCreditApplied - safePaid));
 
       const grn: GrnRecord = {
         id: makeId('grn'),
@@ -4023,6 +4091,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         paymentType,
         paymentReference: (paymentReference || '').trim(),
         paidUsd: safePaid,
+        ...(safeCreditApplied > 0 ? { creditAppliedUsd: safeCreditApplied } : {}),
         creditBalanceUsd,
         items,
         totalCostUsd,
@@ -4284,6 +4353,1066 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       (u) => u.role === 'ADMIN' && u.status === 'ACTIVE' && u.pin === cleanPin
     );
   }, []);
+
+  const verifyManagerPin = useCallback(
+    (pin: string): { ok: boolean; user?: StaffUser; error?: string } => {
+      const cleanPin = pin.trim();
+      if (!cleanPin) {
+        return { ok: false, error: 'Please enter a Manager/Admin PIN.' };
+      }
+      const match = stateRef.current.staffUsers.find(
+        (u) =>
+          (u.role === 'ADMIN' || u.role === 'MANAGER') &&
+          u.status === 'ACTIVE' &&
+          u.pin === cleanPin
+      );
+      if (!match) {
+        return { ok: false, error: 'Invalid Manager or Admin PIN.' };
+      }
+      return { ok: true, user: match };
+    },
+    []
+  );
+
+  // ==========================================================
+  // Supplier Returns / Credit Notes (linked to GRV)
+  // ==========================================================
+  const createSupplierReturn = useCallback(
+    ({
+      grnId,
+      items,
+      notes = '',
+      photoDataUrl = '',
+      status,
+      managerPin = '',
+      allowNegativeStock = false,
+    }: {
+      grnId: string;
+      items: SupplierReturnLine[];
+      notes?: string;
+      photoDataUrl?: string;
+      status: SupplierReturnStatus;
+      managerPin?: string;
+      allowNegativeStock?: boolean;
+    }): { ok: boolean; supplierReturn?: SupplierReturn; needsManagerPin?: boolean; error?: string } => {
+      const cur = stateRef.current;
+      const grn = cur.grns.find((g) => g.id === grnId);
+      if (!grn) {
+        return { ok: false, error: 'Original GRV not found.' };
+      }
+      const validItems = items.filter((it) => Number(it.qtyUnits) > 0);
+      if (validItems.length === 0) {
+        return { ok: false, error: 'Enter at least one item quantity to return.' };
+      }
+
+      // Enforce qty <= Qty Received - Qty Already Returned
+      for (const line of validItems) {
+        const rem = getGrnProductRemainingUnits(grn, line.productId, cur.supplierReturns, true);
+        if (line.qtyUnits > rem.remainingUnits + 0.001) {
+          return {
+            ok: false,
+            error: `Cannot return more than ${rem.remainingUnits} remaining units for ${line.productName}.`,
+          };
+        }
+      }
+
+      // Check Admin/Manager permission for editing cost price
+      const isManagerOrAdmin = activeUser?.role === 'ADMIN' || activeUser?.role === 'MANAGER';
+      const normalizedLines: SupplierReturnLine[] = validItems.map((it) => {
+        const safePackCost = isManagerOrAdmin ? round2(Number(it.packCost) || 0) : it.originalPackCost;
+        const safeUnitCost =
+          isManagerOrAdmin && it.packSize > 0
+            ? computeUnitCost(safePackCost, it.packSize)
+            : it.originalUnitCost;
+        const lineTotalUsd = round2(it.qtyUnits * safeUnitCost);
+        return {
+          ...it,
+          productName: cleanProductName(it.productName),
+          packCost: safePackCost,
+          unitCost: safeUnitCost,
+          lineTotalUsd,
+        };
+      });
+
+      const totalCreditUsd = round2(normalizedLines.reduce((s, it) => s + it.lineTotalUsd, 0));
+
+      let negativeStockApprovedBy = '';
+      if (status === 'COMPLETED') {
+        const willGoNegative = normalizedLines.some((line) => {
+          const prod = cur.products.find((p) => p.id === line.productId);
+          return (prod?.stockUnits || 0) - line.qtyUnits < -0.0001;
+        });
+        if (willGoNegative) {
+          if (!allowNegativeStock || !managerPin.trim()) {
+            return {
+              ok: false,
+              needsManagerPin: true,
+              error: 'Stock will go negative. Manager PIN required to continue.',
+            };
+          }
+          const pinRes = verifyManagerPin(managerPin);
+          if (!pinRes.ok || !pinRes.user) {
+            return {
+              ok: false,
+              needsManagerPin: true,
+              error: pinRes.error || 'Invalid Manager PIN.',
+            };
+          }
+          negativeStockApprovedBy = pinRes.user.displayName;
+        }
+      }
+
+      const now = new Date().toISOString();
+      const creditNoteNumber = generateNextCreditNoteNumber(cur.supplierReturns);
+      const supplier = cur.suppliers.find((s) => s.id === grn.supplierId);
+      const summaryBefore = supplier
+        ? computeSupplierDebtSummaries(
+            [supplier],
+            cur.grns,
+            cur.supplierTransactions,
+            cur.supplierReturns
+          )[0]
+        : null;
+      const owedBefore = summaryBefore?.outstandingDebtUsd || 0;
+      const appliedToBalanceUsd =
+        status === 'COMPLETED' ? round2(Math.min(owedBefore, totalCreditUsd)) : 0;
+      const addedToCreditBalanceUsd =
+        status === 'COMPLETED' ? round2(Math.max(0, totalCreditUsd - appliedToBalanceUsd)) : 0;
+
+      const ret: SupplierReturn = {
+        id: makeId('sret'),
+        creditNoteNumber,
+        grnId: grn.id,
+        grnNumber: grn.grnNumber,
+        supplierInvoiceNumber: grn.invoiceNumber || '',
+        supplierId: grn.supplierId,
+        supplierName: grn.supplierName,
+        status,
+        items: normalizedLines,
+        totalCreditUsd,
+        appliedToBalanceUsd,
+        addedToCreditBalanceUsd,
+        notes: notes.trim(),
+        ...(photoDataUrl ? { photoDataUrl } : {}),
+        ...(negativeStockApprovedBy ? { negativeStockApprovedBy } : {}),
+        createdBy: activeUser?.displayName || 'Staff',
+        createdById: activeUser?.id || '',
+        createdAt: now,
+        updatedAt: now,
+        ...(status === 'COMPLETED' ? { completedAt: now } : {}),
+      };
+
+      setState((prev) => {
+        let nextSync = enqueueSync(
+          prev,
+          'SUPPLIER_RETURN',
+          ret.id,
+          `Supplier Credit Note ${ret.creditNoteNumber} (${ret.status})`
+        );
+
+        let nextProducts = prev.products;
+        const newAdjs: StockAdjustment[] = [];
+        const newSuppTxs: SupplierTransaction[] = [];
+
+        if (status === 'COMPLETED') {
+          const deductByProd = new Map<string, number>();
+          normalizedLines.forEach((it) => {
+            deductByProd.set(it.productId, (deductByProd.get(it.productId) || 0) + it.qtyUnits);
+          });
+
+          nextProducts = prev.products.map((p) => {
+            const deduct = deductByProd.get(p.id);
+            if (!deduct) return p;
+            nextSync = enqueueSync(
+              { ...prev, pendingSync: nextSync },
+              'PRODUCT',
+              p.id,
+              `Supplier return ${ret.creditNoteNumber} (-${deduct})`
+            );
+            return {
+              ...p,
+              stockUnits: roundSignedQtyForUom(p.stockUnits - deduct, p.baseUnit),
+              updatedAt: now,
+              updatedBy: activeUser?.displayName || 'Supplier Return',
+            };
+          });
+
+          normalizedLines.forEach((line) => {
+            const prod = prev.products.find((p) => p.id === line.productId);
+            const adj: StockAdjustment = {
+              id: makeId('adj'),
+              productId: line.productId,
+              productName: line.productName,
+              category: prod?.category || 'Other',
+              subCategory: prod?.subCategory || '',
+              qtyDeltaUnits: -line.qtyUnits,
+              unitCost: line.unitCost,
+              valueUsd: round2(-line.lineTotalUsd),
+              reason: `Supplier Return ${ret.creditNoteNumber} (${ret.grnNumber}) - ${line.reason}`,
+              source: 'SUPPLIER_RETURN',
+              recordedBy: activeUser?.displayName || 'Staff',
+              createdAt: now,
+            };
+            newAdjs.push(adj);
+            nextSync = enqueueSync(
+              { ...prev, pendingSync: nextSync },
+              'STOCK_ADJUSTMENT',
+              adj.id,
+              adj.reason
+            );
+          });
+
+          if (ret.supplierId && totalCreditUsd > 0) {
+            const tx: SupplierTransaction = {
+              id: makeId('stx'),
+              supplierId: ret.supplierId,
+              type: 'CREDIT_NOTE',
+              amountUsd: totalCreditUsd,
+              method: 'Credit Note',
+              reference: ret.creditNoteNumber,
+              grnId: ret.grnId,
+              note:
+                addedToCreditBalanceUsd > 0
+                  ? `Credit Note ${ret.creditNoteNumber} vs ${ret.grnNumber} (Reduced owed $${appliedToBalanceUsd.toFixed(2)}, Credit avail +$${addedToCreditBalanceUsd.toFixed(2)})`
+                  : `Credit Note ${ret.creditNoteNumber} vs ${ret.grnNumber}`,
+              recordedBy: activeUser?.displayName || 'Staff',
+              createdAt: now,
+            };
+            newSuppTxs.push(tx);
+            nextSync = enqueueSync(
+              { ...prev, pendingSync: nextSync },
+              'SUPPLIER_TX',
+              tx.id,
+              tx.note
+            );
+          }
+        }
+
+        return {
+          ...prev,
+          products: nextProducts,
+          supplierReturns: [ret, ...prev.supplierReturns],
+          stockAdjustments: [...newAdjs, ...prev.stockAdjustments],
+          supplierTransactions: [...newSuppTxs, ...prev.supplierTransactions],
+          pendingSync: nextSync,
+        };
+      });
+
+      return { ok: true, supplierReturn: ret };
+    },
+    [activeUser, verifyManagerPin]
+  );
+
+  const completeSupplierReturn = useCallback(
+    (
+      returnId: string,
+      options?: { managerPin?: string; allowNegativeStock?: boolean }
+    ): { ok: boolean; supplierReturn?: SupplierReturn; needsManagerPin?: boolean; error?: string } => {
+      const cur = stateRef.current;
+      const existing = cur.supplierReturns.find((r) => r.id === returnId);
+      if (!existing) return { ok: false, error: 'Credit note not found.' };
+      if (existing.status !== 'DRAFT') {
+        return { ok: false, error: 'Only DRAFT credit notes can be completed.' };
+      }
+
+      const grn = cur.grns.find((g) => g.id === existing.grnId);
+      if (grn) {
+        for (const line of existing.items) {
+          const rem = getGrnProductRemainingUnits(grn, line.productId, cur.supplierReturns, true);
+          if (line.qtyUnits > rem.remainingUnits + 0.001) {
+            return {
+              ok: false,
+              error: `Cannot return more than ${rem.remainingUnits} remaining units for ${line.productName}.`,
+            };
+          }
+        }
+      }
+
+      let negativeStockApprovedBy = '';
+      const willGoNegative = existing.items.some((line) => {
+        const prod = cur.products.find((p) => p.id === line.productId);
+        return (prod?.stockUnits || 0) - line.qtyUnits < -0.0001;
+      });
+      if (willGoNegative) {
+        if (!options?.allowNegativeStock || !(options?.managerPin || '').trim()) {
+          return {
+            ok: false,
+            needsManagerPin: true,
+            error: 'Stock will go negative. Manager PIN required to continue.',
+          };
+        }
+        const pinRes = verifyManagerPin(options.managerPin || '');
+        if (!pinRes.ok || !pinRes.user) {
+          return { ok: false, needsManagerPin: true, error: pinRes.error || 'Invalid Manager PIN.' };
+        }
+        negativeStockApprovedBy = pinRes.user.displayName;
+      }
+
+      const now = new Date().toISOString();
+      const supplier = cur.suppliers.find((s) => s.id === existing.supplierId);
+      const summaryBefore = supplier
+        ? computeSupplierDebtSummaries(
+            [supplier],
+            cur.grns,
+            cur.supplierTransactions,
+            cur.supplierReturns
+          )[0]
+        : null;
+      const owedBefore = summaryBefore?.outstandingDebtUsd || 0;
+      const appliedToBalanceUsd = round2(Math.min(owedBefore, existing.totalCreditUsd));
+      const addedToCreditBalanceUsd = round2(
+        Math.max(0, existing.totalCreditUsd - appliedToBalanceUsd)
+      );
+
+      const completedRet: SupplierReturn = {
+        ...existing,
+        status: 'COMPLETED',
+        appliedToBalanceUsd,
+        addedToCreditBalanceUsd,
+        ...(negativeStockApprovedBy ? { negativeStockApprovedBy } : {}),
+        completedAt: now,
+        updatedAt: now,
+      };
+
+      setState((prev) => {
+        let nextSync = enqueueSync(
+          prev,
+          'SUPPLIER_RETURN',
+          completedRet.id,
+          `Completed Credit Note ${completedRet.creditNoteNumber}`
+        );
+
+        const deductByProd = new Map<string, number>();
+        completedRet.items.forEach((it) => {
+          deductByProd.set(it.productId, (deductByProd.get(it.productId) || 0) + it.qtyUnits);
+        });
+
+        const nextProducts = prev.products.map((p) => {
+          const deduct = deductByProd.get(p.id);
+          if (!deduct) return p;
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'PRODUCT',
+            p.id,
+            `Supplier return ${completedRet.creditNoteNumber} (-${deduct})`
+          );
+          return {
+            ...p,
+            stockUnits: roundSignedQtyForUom(p.stockUnits - deduct, p.baseUnit),
+            updatedAt: now,
+            updatedBy: activeUser?.displayName || 'Supplier Return',
+          };
+        });
+
+        const newAdjs: StockAdjustment[] = completedRet.items.map((line) => {
+          const prod = prev.products.find((p) => p.id === line.productId);
+          const adj: StockAdjustment = {
+            id: makeId('adj'),
+            productId: line.productId,
+            productName: line.productName,
+            category: prod?.category || 'Other',
+            subCategory: prod?.subCategory || '',
+            qtyDeltaUnits: -line.qtyUnits,
+            unitCost: line.unitCost,
+            valueUsd: round2(-line.lineTotalUsd),
+            reason: `Supplier Return ${completedRet.creditNoteNumber} (${completedRet.grnNumber}) - ${line.reason}`,
+            source: 'SUPPLIER_RETURN',
+            recordedBy: activeUser?.displayName || 'Staff',
+            createdAt: now,
+          };
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'STOCK_ADJUSTMENT',
+            adj.id,
+            adj.reason
+          );
+          return adj;
+        });
+
+        const newSuppTxs: SupplierTransaction[] = [];
+        if (completedRet.supplierId && completedRet.totalCreditUsd > 0) {
+          const tx: SupplierTransaction = {
+            id: makeId('stx'),
+            supplierId: completedRet.supplierId,
+            type: 'CREDIT_NOTE',
+            amountUsd: completedRet.totalCreditUsd,
+            method: 'Credit Note',
+            reference: completedRet.creditNoteNumber,
+            grnId: completedRet.grnId,
+            note: `Credit Note ${completedRet.creditNoteNumber} vs ${completedRet.grnNumber}`,
+            recordedBy: activeUser?.displayName || 'Staff',
+            createdAt: now,
+          };
+          newSuppTxs.push(tx);
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'SUPPLIER_TX',
+            tx.id,
+            tx.note
+          );
+        }
+
+        return {
+          ...prev,
+          products: nextProducts,
+          supplierReturns: prev.supplierReturns.map((r) =>
+            r.id === completedRet.id ? completedRet : r
+          ),
+          stockAdjustments: [...newAdjs, ...prev.stockAdjustments],
+          supplierTransactions: [...newSuppTxs, ...prev.supplierTransactions],
+          pendingSync: nextSync,
+        };
+      });
+
+      return { ok: true, supplierReturn: completedRet };
+    },
+    [activeUser, verifyManagerPin]
+  );
+
+  const cancelSupplierReturn = useCallback(
+    (returnId: string, reason: string): { ok: boolean; error?: string } => {
+      if (activeUser?.role !== 'ADMIN') {
+        return { ok: false, error: 'Only Admin can cancel a Supplier Credit Note.' };
+      }
+      const cur = stateRef.current;
+      const existing = cur.supplierReturns.find((r) => r.id === returnId);
+      if (!existing) return { ok: false, error: 'Credit note not found.' };
+      if (existing.status === 'CANCELLED') {
+        return { ok: false, error: 'Credit note is already cancelled.' };
+      }
+
+      const now = new Date().toISOString();
+      const wasCompleted = existing.status === 'COMPLETED';
+      const cancelledRet: SupplierReturn = {
+        ...existing,
+        status: 'CANCELLED',
+        cancelledAt: now,
+        cancelledBy: activeUser.displayName,
+        cancelReason: reason.trim() || 'Cancelled by Admin',
+        updatedAt: now,
+      };
+
+      setState((prev) => {
+        let nextSync = enqueueSync(
+          prev,
+          'SUPPLIER_RETURN',
+          cancelledRet.id,
+          `Cancelled Credit Note ${cancelledRet.creditNoteNumber}`
+        );
+
+        let nextProducts = prev.products;
+        const revAdjs: StockAdjustment[] = [];
+        const revTxs: SupplierTransaction[] = [];
+
+        if (wasCompleted) {
+          const addBackByProd = new Map<string, number>();
+          existing.items.forEach((it) => {
+            addBackByProd.set(it.productId, (addBackByProd.get(it.productId) || 0) + it.qtyUnits);
+          });
+
+          nextProducts = prev.products.map((p) => {
+            const addBack = addBackByProd.get(p.id);
+            if (!addBack) return p;
+            nextSync = enqueueSync(
+              { ...prev, pendingSync: nextSync },
+              'PRODUCT',
+              p.id,
+              `Reversed ${existing.creditNoteNumber} (+${addBack})`
+            );
+            return {
+              ...p,
+              stockUnits: roundSignedQtyForUom(p.stockUnits + addBack, p.baseUnit),
+              updatedAt: now,
+              updatedBy: activeUser.displayName,
+            };
+          });
+
+          existing.items.forEach((line) => {
+            const prod = prev.products.find((p) => p.id === line.productId);
+            const adj: StockAdjustment = {
+              id: makeId('adj'),
+              productId: line.productId,
+              productName: line.productName,
+              category: prod?.category || 'Other',
+              subCategory: prod?.subCategory || '',
+              qtyDeltaUnits: line.qtyUnits,
+              unitCost: line.unitCost,
+              valueUsd: round2(line.lineTotalUsd),
+              reason: `Reversed Supplier Return ${existing.creditNoteNumber} (Cancelled)`,
+              source: 'SUPPLIER_RETURN',
+              recordedBy: activeUser.displayName,
+              createdAt: now,
+            };
+            revAdjs.push(adj);
+            nextSync = enqueueSync(
+              { ...prev, pendingSync: nextSync },
+              'STOCK_ADJUSTMENT',
+              adj.id,
+              adj.reason
+            );
+          });
+
+          if (existing.supplierId && existing.totalCreditUsd > 0) {
+            const tx: SupplierTransaction = {
+              id: makeId('stx'),
+              supplierId: existing.supplierId,
+              type: 'RETURN',
+              amountUsd: existing.totalCreditUsd,
+              method: 'Reversal',
+              reference: existing.creditNoteNumber,
+              grnId: existing.grnId,
+              note: `Cancelled Credit Note ${existing.creditNoteNumber}: ${cancelledRet.cancelReason}`,
+              recordedBy: activeUser.displayName,
+              createdAt: now,
+            };
+            revTxs.push(tx);
+            nextSync = enqueueSync(
+              { ...prev, pendingSync: nextSync },
+              'SUPPLIER_TX',
+              tx.id,
+              tx.note
+            );
+          }
+        }
+
+        return {
+          ...prev,
+          products: nextProducts,
+          supplierReturns: prev.supplierReturns.map((r) =>
+            r.id === cancelledRet.id ? cancelledRet : r
+          ),
+          stockAdjustments: [...revAdjs, ...prev.stockAdjustments],
+          supplierTransactions: [...revTxs, ...prev.supplierTransactions],
+          pendingSync: nextSync,
+        };
+      });
+
+      return { ok: true };
+    },
+    [activeUser]
+  );
+
+  // ==========================================================
+  // Customer Returns on POS
+  // ==========================================================
+  const createCustomerReturn = useCallback(
+    ({
+      saleId = '',
+      originalReceiptNumber = '',
+      isNoReceipt = false,
+      customerId = '',
+      customerName = 'Walk-in Customer',
+      items,
+      refundMethod,
+      refundReference = '',
+      managerPin = '',
+      notes = '',
+    }: {
+      saleId?: string;
+      originalReceiptNumber?: string;
+      isNoReceipt?: boolean;
+      customerId?: string;
+      customerName?: string;
+      items: CustomerReturnLine[];
+      refundMethod: CustomerReturnRefundMethod;
+      refundReference?: string;
+      managerPin?: string;
+      notes?: string;
+    }): { ok: boolean; customerReturn?: CustomerReturn; needsManagerPin?: boolean; error?: string } => {
+      const cur = stateRef.current;
+      const validItems = items.filter((it) => Number(it.qtyUnits) > 0);
+      if (validItems.length === 0) {
+        return { ok: false, error: 'Select at least one item to return.' };
+      }
+
+      const sale = saleId ? cur.sales.find((s) => s.id === saleId) : undefined;
+      if (saleId && !sale) {
+        return { ok: false, error: 'Original receipt not found.' };
+      }
+
+      if (sale) {
+        for (const line of validItems) {
+          const rem = getSaleProductRemainingUnits(sale, line.productId, cur.customerReturns);
+          if (line.qtyUnits > rem.remainingUnits + 0.001) {
+            return {
+              ok: false,
+              error: `Cannot return more than ${rem.remainingUnits} remaining units for ${line.productName}.`,
+            };
+          }
+        }
+      }
+
+      const priceEdited = validItems.some(
+        (it) => Math.abs((Number(it.unitPrice) || 0) - (Number(it.originalUnitPrice) || 0)) > 0.005
+      );
+      const isManagerOrAdmin = activeUser?.role === 'ADMIN' || activeUser?.role === 'MANAGER';
+
+      let approvedByManager = '';
+      const requirePinFor = (reasonText: string) => {
+        if (!managerPin.trim()) {
+          return { ok: false, needsManagerPin: true, error: reasonText };
+        }
+        const pinRes = verifyManagerPin(managerPin);
+        if (!pinRes.ok || !pinRes.user) {
+          return { ok: false, needsManagerPin: true, error: pinRes.error || 'Invalid Manager PIN.' };
+        }
+        approvedByManager = pinRes.user.displayName;
+        return { ok: true };
+      };
+
+      if (isNoReceipt) {
+        const res = requirePinFor('Manager PIN required for return without receipt.');
+        if (!res.ok) return res;
+      }
+
+      if (priceEdited && !isManagerOrAdmin) {
+        const res = requirePinFor('Manager PIN required to edit refund price.');
+        if (!res.ok) return res;
+      }
+
+      const normalizedLines: CustomerReturnLine[] = validItems.map((it) => {
+        const unitPrice = round2(Math.max(0, Number(it.unitPrice) || 0));
+        const unitCost = round2(Math.max(0, Number(it.unitCost) || 0));
+        const lineTotalUsd = round2(it.qtyUnits * unitPrice);
+        const lineCostUsd = round2(it.qtyUnits * unitCost);
+        return {
+          ...it,
+          productName: cleanProductName(it.productName),
+          unitPrice,
+          unitCost,
+          lineTotalUsd,
+          lineProfitUsd: round2(lineTotalUsd - lineCostUsd),
+        };
+      });
+
+      const totalReturnUsd = round2(normalizedLines.reduce((s, it) => s + it.lineTotalUsd, 0));
+      const totalCostUsd = round2(normalizedLines.reduce((s, it) => s + it.qtyUnits * it.unitCost, 0));
+      const totalProfitReversedUsd = round2(normalizedLines.reduce((s, it) => s + it.lineProfitUsd, 0));
+
+      // Check customer balance offset first if original sale was Credit or customer owes money
+      const resolvedCustomerId = customerId || sale?.customerId || '';
+      const resolvedCustomer = resolvedCustomerId
+        ? cur.customers.find((c) => c.id === resolvedCustomerId)
+        : undefined;
+      const resolvedCustomerName =
+        resolvedCustomer?.name || customerName || sale?.customerName || 'Walk-in Customer';
+
+      let appliedToCustomerDebtUsd = 0;
+      if (
+        resolvedCustomer &&
+        (resolvedCustomer.balanceOwedUsd > 0 || (sale?.creditChargedUsd || 0) > 0)
+      ) {
+        appliedToCustomerDebtUsd = round2(
+          Math.min(Math.max(0, resolvedCustomer.balanceOwedUsd), totalReturnUsd)
+        );
+      }
+      const remainingRefundUsd = round2(Math.max(0, totalReturnUsd - appliedToCustomerDebtUsd));
+
+      const effectiveMethod: CustomerReturnRefundMethod =
+        remainingRefundUsd <= 0.005 && appliedToCustomerDebtUsd > 0
+          ? 'BALANCE_OFFSET'
+          : refundMethod;
+
+      const cashRefundUsd = effectiveMethod === 'CASH' ? remainingRefundUsd : 0;
+      const otherRefundUsd = effectiveMethod === 'ECOCASH_BANK' ? remainingRefundUsd : 0;
+      const exchangeCreditUsd = effectiveMethod === 'EXCHANGE' ? remainingRefundUsd : 0;
+      const creditNoteIssuedUsd = effectiveMethod === 'CREDIT_NOTE' ? remainingRefundUsd : 0;
+
+      // Enforce Manager PIN limit on cash refund
+      const cashLimit =
+        typeof cur.shopProfile.cashRefundManagerPinLimitUsd === 'number'
+          ? cur.shopProfile.cashRefundManagerPinLimitUsd
+          : 20;
+      if (cashRefundUsd > cashLimit && !approvedByManager) {
+        const res = requirePinFor(
+          `Cash refund $${cashRefundUsd.toFixed(2)} exceeds $${cashLimit.toFixed(2)} limit. Manager PIN required.`
+        );
+        if (!res.ok) return res;
+      }
+
+      const now = new Date().toISOString();
+      const returnNumber = generateNextCustomerReturnNumber(cur.customerReturns);
+      const creditNoteNumber =
+        creditNoteIssuedUsd > 0
+          ? generateNextCustomerCreditNoteNumber(cur.customerReturns)
+          : '';
+      const currentShift =
+        cur.shifts.find(
+          (sh) => sh.status === 'OPEN' && (!activeUser || sh.cashierId === activeUser.id)
+        ) || cur.shifts.find((sh) => sh.status === 'OPEN');
+
+      const custRet: CustomerReturn = {
+        id: makeId('cret'),
+        returnNumber,
+        ...(creditNoteNumber ? { creditNoteNumber } : {}),
+        ...(sale ? { saleId: sale.id } : {}),
+        originalReceiptNumber: isNoReceipt
+          ? 'No Receipt'
+          : sale?.receiptNumber || originalReceiptNumber.trim() || 'Unknown',
+        ...(isNoReceipt ? { isNoReceipt: true } : {}),
+        customerId: resolvedCustomerId,
+        customerName: resolvedCustomerName,
+        cashierId: activeUser?.id || '',
+        cashierName: activeUser?.displayName || 'Cashier',
+        shiftId: currentShift?.id || '',
+        tillName: deviceTill?.tillName || currentShift?.tillName || 'Till 1',
+        items: normalizedLines,
+        totalReturnUsd,
+        totalCostUsd,
+        totalProfitReversedUsd,
+        refundMethod: effectiveMethod,
+        ...(refundReference.trim() ? { refundReference: refundReference.trim() } : {}),
+        appliedToCustomerDebtUsd,
+        cashRefundUsd,
+        otherRefundUsd,
+        exchangeCreditUsd,
+        creditNoteIssuedUsd,
+        ...(approvedByManager ? { approvedByManager } : {}),
+        ...(notes.trim() ? { notes: notes.trim() } : {}),
+        status: 'COMPLETED',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setState((prev) => {
+        let nextSync = enqueueSync(
+          prev,
+          'CUSTOMER_RETURN',
+          custRet.id,
+          `Customer Return ${custRet.returnNumber}`
+        );
+
+        // Restock only GOOD_FOR_RESALE items
+        const restockByProd = new Map<string, number>();
+        normalizedLines.forEach((line) => {
+          if (line.condition === 'GOOD_FOR_RESALE') {
+            restockByProd.set(line.productId, (restockByProd.get(line.productId) || 0) + line.qtyUnits);
+          }
+        });
+
+        const nextProducts = prev.products.map((p) => {
+          const addQty = restockByProd.get(p.id);
+          if (!addQty) return p;
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'PRODUCT',
+            p.id,
+            `Customer return restock ${custRet.returnNumber} (+${addQty})`
+          );
+          return {
+            ...p,
+            stockUnits: roundQtyForUom(p.stockUnits + addQty, p.baseUnit),
+            updatedAt: now,
+            updatedBy: activeUser?.displayName || 'Customer Return',
+          };
+        });
+
+        // Record damaged stock write-offs and good-return history entries
+        const newAdjs: StockAdjustment[] = normalizedLines.map((line) => {
+          const prod = prev.products.find((p) => p.id === line.productId);
+          const isDamaged = line.condition === 'DAMAGED_DO_NOT_RESTOCK';
+          const adj: StockAdjustment = {
+            id: makeId('adj'),
+            productId: line.productId,
+            productName: line.productName,
+            category: prod?.category || 'Other',
+            subCategory: prod?.subCategory || '',
+            qtyDeltaUnits: isDamaged ? 0 : line.qtyUnits,
+            unitCost: line.unitCost,
+            valueUsd: isDamaged
+              ? round2(-line.qtyUnits * line.unitCost)
+              : round2(line.qtyUnits * line.unitCost),
+            reason: isDamaged
+              ? `Damaged Return Write-Off ${custRet.returnNumber} (${line.qtyUnits} units not restocked) - ${line.reason}`
+              : `Customer Return Restock ${custRet.returnNumber} - ${line.reason}`,
+            source: 'CUSTOMER_RETURN',
+            recordedBy: activeUser?.displayName || 'Cashier',
+            createdAt: now,
+          };
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'STOCK_ADJUSTMENT',
+            adj.id,
+            adj.reason
+          );
+          return adj;
+        });
+
+        // Update customer debt / credit note balance
+        const newCustTxs: CustomerTransaction[] = [];
+        const nextCustomers =
+          resolvedCustomerId && (appliedToCustomerDebtUsd > 0 || creditNoteIssuedUsd > 0)
+            ? prev.customers.map((c) => {
+                if (c.id !== resolvedCustomerId) return c;
+                nextSync = enqueueSync(
+                  { ...prev, pendingSync: nextSync },
+                  'CUSTOMER',
+                  c.id,
+                  `Return ${custRet.returnNumber} updated balance`
+                );
+                return {
+                  ...c,
+                  balanceOwedUsd: round2(Math.max(0, c.balanceOwedUsd - appliedToCustomerDebtUsd)),
+                  advanceDepositUsd: round2(Math.max(0, c.advanceDepositUsd + creditNoteIssuedUsd)),
+                  updatedAt: now,
+                };
+              })
+            : prev.customers;
+
+        if (resolvedCustomerId && appliedToCustomerDebtUsd > 0) {
+          const tx: CustomerTransaction = {
+            id: makeId('ctx'),
+            customerId: resolvedCustomerId,
+            type: 'RETURN',
+            amountUsd: appliedToCustomerDebtUsd,
+            method: 'Return Offset',
+            reference: custRet.returnNumber,
+            note: `Return ${custRet.returnNumber} (${custRet.originalReceiptNumber}) offset balance owed`,
+            recordedBy: activeUser?.displayName || 'Cashier',
+            createdAt: now,
+          };
+          newCustTxs.push(tx);
+          nextSync = enqueueSync({ ...prev, pendingSync: nextSync }, 'CUSTOMER_TX', tx.id, tx.note);
+        }
+        if (resolvedCustomerId && creditNoteIssuedUsd > 0) {
+          const tx: CustomerTransaction = {
+            id: makeId('ctx'),
+            customerId: resolvedCustomerId,
+            type: 'CREDIT_NOTE',
+            amountUsd: creditNoteIssuedUsd,
+            method: 'Credit Note',
+            reference: custRet.creditNoteNumber || custRet.returnNumber,
+            note: `Customer Credit Note ${custRet.creditNoteNumber || custRet.returnNumber} issued from return`,
+            recordedBy: activeUser?.displayName || 'Cashier',
+            createdAt: now,
+          };
+          newCustTxs.push(tx);
+          nextSync = enqueueSync({ ...prev, pendingSync: nextSync }, 'CUSTOMER_TX', tx.id, tx.note);
+        }
+
+        // Update open shift drawer expected cash & refunds total
+        const nextShifts = currentShift
+          ? prev.shifts.map((sh) => {
+              if (sh.id !== currentShift.id) return sh;
+              nextSync = enqueueSync(
+                { ...prev, pendingSync: nextSync },
+                'SHIFT',
+                sh.id,
+                `Shift updated for return ${custRet.returnNumber}`
+              );
+              return {
+                ...sh,
+                expectedCashUsd: round2(Math.max(0, sh.expectedCashUsd - cashRefundUsd)),
+                cashRefundsUsd: round2((sh.cashRefundsUsd || 0) + cashRefundUsd),
+                returnsTotalUsd: round2((sh.returnsTotalUsd || 0) + totalReturnUsd),
+              };
+            })
+          : prev.shifts;
+
+        return {
+          ...prev,
+          products: nextProducts,
+          customers: nextCustomers,
+          customerTransactions: [...newCustTxs, ...prev.customerTransactions],
+          customerReturns: [custRet, ...prev.customerReturns],
+          stockAdjustments: [...newAdjs, ...prev.stockAdjustments],
+          shifts: nextShifts,
+          pendingSync: nextSync,
+        };
+      });
+
+      return { ok: true, customerReturn: custRet };
+    },
+    [activeUser, deviceTill?.tillName, verifyManagerPin]
+  );
+
+  const linkExchangeReturnToSale = useCallback(
+    (returnId: string, saleId: string, receiptNumber: string) => {
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        customerReturns: prev.customerReturns.map((r) =>
+          r.id === returnId
+            ? {
+                ...r,
+                exchangeSaleId: saleId,
+                exchangeReceiptNumber: receiptNumber,
+                updatedAt: now,
+              }
+            : r
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'CUSTOMER_RETURN',
+          returnId,
+          `Linked exchange return to ${receiptNumber}`
+        ),
+      }));
+    },
+    []
+  );
+
+  const cancelCustomerReturn = useCallback(
+    (returnId: string, reason: string): { ok: boolean; error?: string } => {
+      if (activeUser?.role !== 'ADMIN') {
+        return { ok: false, error: 'Only Admin can cancel a Customer Return.' };
+      }
+      const cur = stateRef.current;
+      const existing = cur.customerReturns.find((r) => r.id === returnId);
+      if (!existing) return { ok: false, error: 'Return record not found.' };
+      if (existing.status === 'CANCELLED') {
+        return { ok: false, error: 'Return is already cancelled.' };
+      }
+
+      const now = new Date().toISOString();
+      const cancelledRet: CustomerReturn = {
+        ...existing,
+        status: 'CANCELLED',
+        cancelledAt: now,
+        cancelledBy: activeUser.displayName,
+        cancelReason: reason.trim() || 'Cancelled by Admin',
+        updatedAt: now,
+      };
+
+      setState((prev) => {
+        let nextSync = enqueueSync(
+          prev,
+          'CUSTOMER_RETURN',
+          cancelledRet.id,
+          `Cancelled Customer Return ${cancelledRet.returnNumber}`
+        );
+
+        // Reverse restock for GOOD_FOR_RESALE items only
+        const deductByProd = new Map<string, number>();
+        existing.items.forEach((line) => {
+          if (line.condition === 'GOOD_FOR_RESALE') {
+            deductByProd.set(line.productId, (deductByProd.get(line.productId) || 0) + line.qtyUnits);
+          }
+        });
+
+        const nextProducts = prev.products.map((p) => {
+          const deduct = deductByProd.get(p.id);
+          if (!deduct) return p;
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'PRODUCT',
+            p.id,
+            `Reversed customer return ${existing.returnNumber} (-${deduct})`
+          );
+          return {
+            ...p,
+            stockUnits: roundSignedQtyForUom(p.stockUnits - deduct, p.baseUnit),
+            updatedAt: now,
+            updatedBy: activeUser.displayName,
+          };
+        });
+
+        // Reverse customer balance & credit note deposit
+        const nextCustomers =
+          existing.customerId &&
+          (existing.appliedToCustomerDebtUsd > 0 || existing.creditNoteIssuedUsd > 0)
+            ? prev.customers.map((c) => {
+                if (c.id !== existing.customerId) return c;
+                nextSync = enqueueSync(
+                  { ...prev, pendingSync: nextSync },
+                  'CUSTOMER',
+                  c.id,
+                  `Reversed return ${existing.returnNumber}`
+                );
+                return {
+                  ...c,
+                  balanceOwedUsd: round2(c.balanceOwedUsd + existing.appliedToCustomerDebtUsd),
+                  advanceDepositUsd: round2(
+                    Math.max(0, c.advanceDepositUsd - existing.creditNoteIssuedUsd)
+                  ),
+                  updatedAt: now,
+                };
+              })
+            : prev.customers;
+
+        const revCustTxs: CustomerTransaction[] = [];
+        if (existing.customerId && existing.appliedToCustomerDebtUsd > 0) {
+          const tx: CustomerTransaction = {
+            id: makeId('ctx'),
+            customerId: existing.customerId,
+            type: 'RETURN',
+            amountUsd: -existing.appliedToCustomerDebtUsd,
+            method: 'Reversal',
+            reference: existing.returnNumber,
+            note: `Cancelled Return ${existing.returnNumber}: debt restored`,
+            recordedBy: activeUser.displayName,
+            createdAt: now,
+          };
+          revCustTxs.push(tx);
+          nextSync = enqueueSync({ ...prev, pendingSync: nextSync }, 'CUSTOMER_TX', tx.id, tx.note);
+        }
+
+        // Reverse shift expected cash if shift still exists
+        const nextShifts = existing.shiftId
+          ? prev.shifts.map((sh) => {
+              if (sh.id !== existing.shiftId) return sh;
+              nextSync = enqueueSync(
+                { ...prev, pendingSync: nextSync },
+                'SHIFT',
+                sh.id,
+                `Reversed return ${existing.returnNumber} on shift`
+              );
+              return {
+                ...sh,
+                expectedCashUsd: round2(sh.expectedCashUsd + existing.cashRefundUsd),
+                cashRefundsUsd: round2(Math.max(0, (sh.cashRefundsUsd || 0) - existing.cashRefundUsd)),
+                returnsTotalUsd: round2(
+                  Math.max(0, (sh.returnsTotalUsd || 0) - existing.totalReturnUsd)
+                ),
+              };
+            })
+          : prev.shifts;
+
+        const revAdjs: StockAdjustment[] = existing.items
+          .filter((it) => it.condition === 'GOOD_FOR_RESALE')
+          .map((line) => {
+            const prod = prev.products.find((p) => p.id === line.productId);
+            const adj: StockAdjustment = {
+              id: makeId('adj'),
+              productId: line.productId,
+              productName: line.productName,
+              category: prod?.category || 'Other',
+              subCategory: prod?.subCategory || '',
+              qtyDeltaUnits: -line.qtyUnits,
+              unitCost: line.unitCost,
+              valueUsd: round2(-line.qtyUnits * line.unitCost),
+              reason: `Reversed Customer Return ${existing.returnNumber} (Cancelled)`,
+              source: 'CUSTOMER_RETURN',
+              recordedBy: activeUser.displayName,
+              createdAt: now,
+            };
+            nextSync = enqueueSync(
+              { ...prev, pendingSync: nextSync },
+              'STOCK_ADJUSTMENT',
+              adj.id,
+              adj.reason
+            );
+            return adj;
+          });
+
+        return {
+          ...prev,
+          products: nextProducts,
+          customers: nextCustomers,
+          customerTransactions: [...revCustTxs, ...prev.customerTransactions],
+          customerReturns: prev.customerReturns.map((r) =>
+            r.id === cancelledRet.id ? cancelledRet : r
+          ),
+          stockAdjustments: [...revAdjs, ...prev.stockAdjustments],
+          shifts: nextShifts,
+          pendingSync: nextSync,
+        };
+      });
+
+      return { ok: true };
+    },
+    [activeUser]
+  );
 
   const createProductionRecipe = useCallback(
     ({
@@ -7129,6 +8258,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         supplierTransactions: state.supplierTransactions,
         purchaseOrders: state.purchaseOrders,
         grns: state.grns,
+        supplierReturns: state.supplierReturns,
+        customerReturns: state.customerReturns,
         stockwalks: state.stockwalks,
         stockAdjustments: state.stockAdjustments,
         promotions: state.promotions,
@@ -7300,6 +8431,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             supplierTransactions: cur.supplierTransactions,
             purchaseOrders: cur.purchaseOrders,
             grns: cur.grns,
+            supplierReturns: cur.supplierReturns,
+            customerReturns: cur.customerReturns,
             stockwalks: cur.stockwalks,
             stockAdjustments: cur.stockAdjustments,
             promotions: cur.promotions,
@@ -7481,6 +8614,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setState((prev) => ({
           ...prev,
           ...remote,
+          supplierReturns: Array.isArray(remote.supplierReturns) ? remote.supplierReturns : [],
+          customerReturns: Array.isArray(remote.customerReturns) ? remote.customerReturns : [],
           promotions: Array.isArray(remote.promotions) ? remote.promotions : [],
           quotations: Array.isArray(remote.quotations) ? remote.quotations : [],
           heldSales: Array.isArray(remote.heldSales) ? remote.heldSales : [],
@@ -7557,6 +8692,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           supplierTransactions: state.supplierTransactions,
           purchaseOrders: state.purchaseOrders,
           grns: state.grns,
+          supplierReturns: state.supplierReturns,
+          customerReturns: state.customerReturns,
           stockwalks: state.stockwalks,
           stockAdjustments: state.stockAdjustments,
           promotions: state.promotions,
@@ -7669,6 +8806,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           supplierTransactions: payload.supplierTransactions || [],
           purchaseOrders: payload.purchaseOrders || [],
           grns: payload.grns || [],
+          supplierReturns: Array.isArray(payload.supplierReturns) ? payload.supplierReturns : [],
+          customerReturns: Array.isArray(payload.customerReturns) ? payload.customerReturns : [],
           stockwalks: payload.stockwalks || [],
           stockAdjustments: payload.stockAdjustments || [],
           promotions: payload.promotions || [],
@@ -7783,6 +8922,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         supplierTransactions: [],
         purchaseOrders: [],
         grns: [],
+        supplierReturns: [],
+        customerReturns: [],
         stockwalks: [],
         stockAdjustments: [],
         promotions: [],
@@ -7943,6 +9084,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     supplierTransactions: state.supplierTransactions,
     purchaseOrders: state.purchaseOrders,
     grns: state.grns,
+    supplierReturns: state.supplierReturns,
+    customerReturns: state.customerReturns,
     stockwalks: state.stockwalks,
     stockAdjustments: state.stockAdjustments,
     promotions: state.promotions,
@@ -8042,6 +9185,13 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     createPurchaseOrder,
     updatePurchaseOrderStatus,
     createGrn,
+    verifyManagerPin,
+    createSupplierReturn,
+    completeSupplierReturn,
+    cancelSupplierReturn,
+    createCustomerReturn,
+    linkExchangeReturnToSale,
+    cancelCustomerReturn,
     saveStockwalkReport,
     addStockAdjustment,
     verifyAdminPin,

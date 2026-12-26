@@ -6,6 +6,7 @@ export type ReportsHubTab =
   | 'VAT'
   | 'BALANCES'
   | 'SUPPLIER_GRV'
+  | 'RETURNS'
   | 'CASH_FLOW'
   | 'CASHIER_SOD_EOD'
   | 'BALANCE'
@@ -70,6 +71,13 @@ export const REPORT_CATALOG: ReportCatalogItem[] = [
     category: 'Partners',
   },
   {
+    id: 'RETURNS',
+    name: 'Returns Report (Supplier & Customer)',
+    tabLabel: 'Returns Report',
+    description: 'Customer returns (RTN/PCN), supplier credit notes (CN), and Gross vs Net summaries.',
+    category: 'Sales',
+  },
+  {
     id: 'CASH_FLOW',
     name: 'Cash Flow Statement',
     tabLabel: 'Cash Flow',
@@ -123,6 +131,8 @@ const REPORT_ID_ALIASES: Record<string, ReportsHubTab> = {
   supplier: 'SUPPLIER_GRV',
   supplier_report: 'SUPPLIER_GRV',
   supplier_grv: 'SUPPLIER_GRV',
+  returns: 'RETURNS',
+  returns_report: 'RETURNS',
   cashflow: 'CASH_FLOW',
   cash_flow: 'CASH_FLOW',
   cashier_sod_eod: 'CASHIER_SOD_EOD',

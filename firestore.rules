@@ -37,7 +37,8 @@ service cloud.firestore {
         'suppliers', 'supplierTxs', 'purchaseOrders', 'grns',
         'stockwalks', 'stockAdjustments', 'shifts', 'expenses', 'expenseCodes',
         'departments', 'promotions', 'quotations', 'heldSales',
-        'commissionSellers', 'commissionDispatches', 'balanceAdjustments'
+        'commissionSellers', 'commissionDispatches', 'balanceAdjustments',
+        'supplierReturns', 'customerReturns'
       ];
     }
 
@@ -171,7 +172,7 @@ service cloud.firestore {
         allow delete: if isValidId(shopId) && isValidId(docId) && isAllowedSubCol(subCol) &&
           subCol != 'balanceAdjustments' &&
           canAccessShop(shopId) &&
-          (!(subCol in ['staff', 'sales', 'grns', 'shifts']) || isShopOwner(shopId));
+          (!(subCol in ['staff', 'sales', 'grns', 'shifts', 'supplierReturns', 'customerReturns']) || isShopOwner(shopId));
       }
     }
   }

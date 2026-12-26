@@ -18,6 +18,7 @@ export type AppTab =
   | 'PRODUCTS'
   | 'ORDERS'
   | 'GRV'
+  | 'SUPPLIER_RETURNS'
   | 'PARTNERS'
   | 'PROMOTIONS'
   | 'QUOTATIONS'
@@ -219,6 +220,7 @@ export interface ShopProfile {
   openingBalancesUnlockedAt?: string;
   openingBalancesUnlockedBy?: string;
   allowNegativeStock?: boolean;
+  cashRefundManagerPinLimitUsd?: number;
   visibleReports?: string[];
 }
 
@@ -505,7 +507,7 @@ export interface Supplier {
 export interface SupplierTransaction {
   id: string;
   supplierId: string;
-  type: 'GRV_CREDIT' | 'DEBT_PAYMENT' | 'ADJUSTMENT' | 'CREDIT_NOTE' | 'RETURN';
+  type: 'GRV_CREDIT' | 'DEBT_PAYMENT' | 'ADJUSTMENT' | 'CREDIT_NOTE' | 'RETURN' | 'CREDIT_APPLIED';
   amountUsd: number;
   method: string;
   reference: string;
@@ -581,11 +583,155 @@ export interface GrnRecord {
   paymentType: 'CASH' | 'CREDIT' | 'PARTIAL';
   paymentReference: string;
   paidUsd: number;
+  creditAppliedUsd?: number;
   creditBalanceUsd: number;
   items: GrnLine[];
   totalCostUsd: number;
   receivedBy: string;
   createdAt: string;
+}
+
+export type SupplierReturnReason =
+  | 'Damaged'
+  | 'Expired'
+  | 'Short Dated'
+  | 'Wrong Item'
+  | 'Wrong Price'
+  | 'Other';
+
+export const SUPPLIER_RETURN_REASONS: SupplierReturnReason[] = [
+  'Damaged',
+  'Expired',
+  'Short Dated',
+  'Wrong Item',
+  'Wrong Price',
+  'Other',
+];
+
+export type SupplierReturnStatus = 'DRAFT' | 'COMPLETED' | 'CANCELLED';
+
+export interface SupplierReturnLine {
+  productId: string;
+  productName: string;
+  unitName: UomUnitType;
+  conversionFactor: number;
+  packSize: number;
+  qtyPacks: number;
+  qtyUnits: number;
+  maxAllowedUnits: number;
+  originalPackCost: number;
+  originalUnitCost: number;
+  packCost: number;
+  unitCost: number;
+  lineTotalUsd: number;
+  reason: SupplierReturnReason;
+}
+
+export interface SupplierReturn {
+  id: string;
+  creditNoteNumber: string;
+  grnId: string;
+  grnNumber: string;
+  supplierInvoiceNumber?: string;
+  supplierId: string;
+  supplierName: string;
+  status: SupplierReturnStatus;
+  items: SupplierReturnLine[];
+  totalCreditUsd: number;
+  appliedToBalanceUsd: number;
+  addedToCreditBalanceUsd: number;
+  notes?: string;
+  photoDataUrl?: string;
+  negativeStockApprovedBy?: string;
+  createdBy: string;
+  createdById: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+  cancelledAt?: string;
+  cancelledBy?: string;
+  cancelReason?: string;
+}
+
+export type CustomerReturnReason =
+  | 'Damaged'
+  | 'Expired'
+  | 'Wrong Item'
+  | 'Customer Changed Mind'
+  | 'Other';
+
+export const CUSTOMER_RETURN_REASONS: CustomerReturnReason[] = [
+  'Damaged',
+  'Expired',
+  'Wrong Item',
+  'Customer Changed Mind',
+  'Other',
+];
+
+export type CustomerReturnCondition = 'GOOD_FOR_RESALE' | 'DAMAGED_DO_NOT_RESTOCK';
+
+export type CustomerReturnRefundMethod =
+  | 'CASH'
+  | 'ECOCASH_BANK'
+  | 'EXCHANGE'
+  | 'CREDIT_NOTE'
+  | 'BALANCE_OFFSET';
+
+export type CustomerReturnStatus = 'COMPLETED' | 'CANCELLED';
+
+export interface CustomerReturnLine {
+  productId: string;
+  productName: string;
+  unitName: UomUnitType;
+  conversionFactor: number;
+  packSize: number;
+  qtySoldUnits: number;
+  qtyReturnedDisplay: number;
+  qtyUnits: number;
+  originalUnitPrice: number;
+  promoName?: string;
+  unitPrice: number;
+  unitCost: number;
+  lineTotalUsd: number;
+  lineProfitUsd: number;
+  reason: CustomerReturnReason;
+  condition: CustomerReturnCondition;
+}
+
+export interface CustomerReturn {
+  id: string;
+  returnNumber: string;
+  creditNoteNumber?: string;
+  saleId?: string;
+  originalReceiptNumber: string;
+  isNoReceipt?: boolean;
+  customerId: string;
+  customerName: string;
+  cashierId: string;
+  cashierName: string;
+  shiftId: string;
+  tillName?: string;
+  items: CustomerReturnLine[];
+  totalReturnUsd: number;
+  totalCostUsd: number;
+  totalProfitReversedUsd: number;
+  refundMethod: CustomerReturnRefundMethod;
+  refundReference?: string;
+  appliedToCustomerDebtUsd: number;
+  cashRefundUsd: number;
+  otherRefundUsd: number;
+  exchangeCreditUsd: number;
+  creditNoteIssuedUsd: number;
+  exchangeSaleId?: string;
+  exchangeReceiptNumber?: string;
+  approvedByManager?: string;
+  notes?: string;
+  status: CustomerReturnStatus;
+  createdAt: string;
+  updatedAt: string;
+  cancelledAt?: string;
+  cancelledBy?: string;
+  cancelReason?: string;
 }
 
 export interface StockwalkLine {
@@ -625,7 +771,7 @@ export interface StockAdjustment {
   unitCost: number;
   valueUsd: number;
   reason: string;
-  source?: 'MANUAL' | 'PRODUCTION' | 'STOCKTAKE';
+  source?: 'MANUAL' | 'PRODUCTION' | 'STOCKTAKE' | 'SUPPLIER_RETURN' | 'CUSTOMER_RETURN';
   batchId?: string;
   recordedBy: string;
   createdAt: string;
@@ -724,6 +870,8 @@ export interface ShiftSession {
   shortageReason?: string;
   salesCount: number;
   salesTotalUsd: number;
+  cashRefundsUsd?: number;
+  returnsTotalUsd?: number;
   status: 'OPEN' | 'CLOSED';
 }
 
@@ -817,6 +965,8 @@ export interface PendingSyncItem {
     | 'COMMISSION_SELLER'
     | 'COMMISSION_DISPATCH'
     | 'BALANCE_ADJUSTMENT'
+    | 'SUPPLIER_RETURN'
+    | 'CUSTOMER_RETURN'
     | 'USER'
     | 'SHOP';
   entityId: string;

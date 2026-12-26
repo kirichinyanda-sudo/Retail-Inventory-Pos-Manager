@@ -24,6 +24,7 @@ import { CashFlowReportView } from './CashFlowReportView';
 import { CashierSodEodReportView } from './CashierSodEodReportView';
 import { PnlReportView } from './PnlReportView';
 import { ReportExportBar } from './ReportExportBar';
+import { ReturnsReportView } from './ReturnsReportView';
 import { SupplierGrvReportView } from './SupplierGrvReportView';
 import { VatReportView } from './VatReportView';
 
@@ -298,6 +299,11 @@ export const ReportsHub: React.FC<ReportsHubProps> = ({
           {enabledSet.has('SUPPLIER_GRV') && visitedTabs.has('SUPPLIER_GRV') && (
             <div className={activeTab === 'SUPPLIER_GRV' ? 'block' : 'hidden print:hidden'}>
               <SupplierGrvReportView />
+            </div>
+          )}
+          {enabledSet.has('RETURNS') && visitedTabs.has('RETURNS') && (
+            <div className={activeTab === 'RETURNS' ? 'block' : 'hidden print:hidden'}>
+              <ReturnsReportView />
             </div>
           )}
           {enabledSet.has('BALANCE') && visitedTabs.has('BALANCE') && (

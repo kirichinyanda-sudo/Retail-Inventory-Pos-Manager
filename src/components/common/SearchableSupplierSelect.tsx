@@ -5,6 +5,7 @@ import {
   computeSupplierDebtSummaries,
   formatSupplierBalanceLabel,
 } from '../../utils/supplierDebt';
+import { useRetail } from '../../context/RetailContext';
 
 interface SearchableSupplierSelectProps {
   suppliers: Supplier[];
@@ -31,13 +32,14 @@ export const SearchableSupplierSelect: React.FC<SearchableSupplierSelectProps> =
   disabled = false,
   className = '',
 }) => {
+  const { supplierReturns } = useRetail();
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const summaries = useMemo(
-    () => computeSupplierDebtSummaries(suppliers, grns, supplierTransactions),
-    [suppliers, grns, supplierTransactions]
+    () => computeSupplierDebtSummaries(suppliers, grns, supplierTransactions, supplierReturns),
+    [suppliers, grns, supplierTransactions, supplierReturns]
   );
 
   const selectedSummary = useMemo(
@@ -82,7 +84,8 @@ export const SearchableSupplierSelect: React.FC<SearchableSupplierSelectProps> =
   const triggerText = selectedSummary
     ? formatSupplierBalanceLabel(
         selectedSummary.supplier.name,
-        selectedSummary.outstandingDebtUsd
+        selectedSummary.outstandingDebtUsd,
+        selectedSummary.creditAvailableUsd
       )
     : allowEmpty && emptyOptionLabel && value === ''
       ? emptyOptionLabel
@@ -188,8 +191,13 @@ export const SearchableSupplierSelect: React.FC<SearchableSupplierSelectProps> =
                 filteredSummaries.map((row) => {
                   const isSelected = row.supplier.id === value;
                   const debt = row.outstandingDebtUsd;
+                  const credit = row.creditAvailableUsd;
                   const debtText =
-                    Math.abs(debt) < 0.005 ? 'Owe $0' : `Owe $${debt.toFixed(2)}`;
+                    credit > 0.005
+                      ? `Credit $${credit.toFixed(2)}`
+                      : Math.abs(debt) < 0.005
+                      ? 'Owe $0'
+                      : `Owe $${debt.toFixed(2)}`;
                   return (
                     <button
                       key={row.supplier.id}
@@ -206,7 +214,11 @@ export const SearchableSupplierSelect: React.FC<SearchableSupplierSelectProps> =
                           {row.supplier.name}{' '}
                           <span
                             className={`font-mono font-semibold ${
-                              debt > 0.004 ? 'text-amber-400' : 'text-neutral-400'
+                              credit > 0.005
+                                ? 'text-emerald-400'
+                                : debt > 0.004
+                                ? 'text-amber-400'
+                                : 'text-neutral-400'
                             }`}
                           >
                             - {debtText}

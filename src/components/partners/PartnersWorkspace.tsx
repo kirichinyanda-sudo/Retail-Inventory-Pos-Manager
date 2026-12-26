@@ -53,6 +53,8 @@ export const PartnersWorkspace: React.FC = () => {
     customerTransactions,
     grns,
     supplierTransactions,
+    supplierReturns,
+    customerReturns,
     activePermissions,
     addCustomer,
     updateCustomer,
@@ -145,8 +147,8 @@ export const PartnersWorkspace: React.FC = () => {
   }, [departments, products]);
 
   const supplierSummaries = useMemo(
-    () => computeSupplierDebtSummaries(suppliers, grns, supplierTransactions),
-    [suppliers, grns, supplierTransactions]
+    () => computeSupplierDebtSummaries(suppliers, grns, supplierTransactions, supplierReturns),
+    [suppliers, grns, supplierTransactions, supplierReturns]
   );
 
   // Live filter Customers as user types or changes filters
@@ -1001,7 +1003,7 @@ export const PartnersWorkspace: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2 bg-neutral-950 border border-neutral-800 rounded-lg p-2 text-[11px] font-mono">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-neutral-950 border border-neutral-800 rounded-lg p-2 text-[11px] font-mono">
                       <div>
                         <span className="text-neutral-500 block">GRV Billed</span>
                         <span className="text-white font-bold">
@@ -1009,22 +1011,28 @@ export const PartnersWorkspace: React.FC = () => {
                         </span>
                       </div>
                       <div>
-                        <span className="text-neutral-500 block">Paid GRV</span>
+                        <span className="text-neutral-500 block">Paid / Debt Paid</span>
                         <span className="text-emerald-400 font-bold">
-                          {formatUsd(row.totalPaidAtGrnUsd)}
+                          {formatUsd(row.totalPaidAtGrnUsd + row.totalDebtPaymentsUsd)}
                         </span>
                       </div>
                       <div>
-                        <span className="text-neutral-500 block">Debt Paid</span>
+                        <span className="text-neutral-500 block">Returns / CN</span>
+                        <span className="text-amber-400 font-bold">
+                          {formatUsd(row.totalReturnsCreditUsd)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-neutral-500 block">Credit Avail</span>
                         <span className="text-emerald-400 font-bold">
-                          {formatUsd(row.totalDebtPaymentsUsd)}
+                          {formatUsd(row.creditAvailableUsd)}
                         </span>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-neutral-400 text-[11px]">
-                        {row.grnCount} GRV deliveries ·{' '}
+                        {row.grnCount} GRVs · {row.returnsCount} CNs ·{' '}
                         {products.filter((p) => isProductLinkedToSupplier(p, row.supplier.id)).length} products
                       </span>
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -1304,7 +1312,7 @@ export const PartnersWorkspace: React.FC = () => {
                 </span>
               </div>
               <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 font-mono">
-                <span className="text-[11px] font-sans text-neutral-400 block">Advance Deposit</span>
+                <span className="text-[11px] font-sans text-neutral-400 block">Credit Available (Deposit / PCN)</span>
                 <span className="text-[16px] font-extrabold text-emerald-400">
                   {formatUsd(detailCustomer.advanceDepositUsd)}
                 </span>
@@ -1483,7 +1491,11 @@ export const PartnersWorkspace: React.FC = () => {
                             ? 'Debt Payment'
                             : tx.type === 'DEPOSIT_TOPUP'
                             ? 'Deposit Top-Up'
-                            : 'Deposit Applied'}{' '}
+                            : tx.type === 'CREDIT_NOTE'
+                            ? 'Credit Note Issued (PCN)'
+                            : tx.type === 'RETURN'
+                            ? 'Return Balance Offset'
+                            : 'Deposit / Credit Applied'}{' '}
                           ({tx.method})
                         </div>
                         <div className="text-[11px] text-neutral-400">
@@ -1500,6 +1512,42 @@ export const PartnersWorkspace: React.FC = () => {
                       </span>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+
+            {/* Customer Returns & Credit Notes History */}
+            <div className="space-y-1.5">
+              <div className="font-bold text-neutral-200">
+                Returns &amp; Credit Notes ({customerReturns.filter((r) => r.customerId === detailCustomer.id).length})
+              </div>
+              {customerReturns.filter((r) => r.customerId === detailCustomer.id).length === 0 ? (
+                <p className="text-neutral-500 text-[11px] bg-neutral-950 border border-neutral-800 rounded-xl p-2.5">
+                  No customer returns recorded yet.
+                </p>
+              ) : (
+                <div className="max-h-36 overflow-y-auto space-y-1">
+                  {customerReturns
+                    .filter((r) => r.customerId === detailCustomer.id)
+                    .map((r) => (
+                      <div
+                        key={r.id}
+                        className="bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono font-bold text-white">
+                            {r.returnNumber}
+                            {r.creditNoteNumber ? ` / ${r.creditNoteNumber}` : ''} · {r.status}
+                          </div>
+                          <div className="text-[11px] text-neutral-400">
+                            Orig: {r.originalReceiptNumber} · {new Date(r.createdAt).toLocaleDateString()}
+                          </div>
+                        </div>
+                        <span className="font-mono font-bold text-amber-400 shrink-0">
+                          {formatUsd(r.totalReturnUsd)}
+                        </span>
+                      </div>
+                    ))}
                 </div>
               )}
             </div>
@@ -1522,16 +1570,24 @@ export const PartnersWorkspace: React.FC = () => {
                 <h3 className="text-[16px] font-extrabold text-white">
                   {detailSupplierRow.supplier.name}
                 </h3>
-                <div className="text-neutral-400 text-[11px]">
-                  Balance Owed:{' '}
-                  <span
-                    className={`font-mono font-bold ${
-                      detailSupplierRow.outstandingDebtUsd > 0
-                        ? 'text-amber-400'
-                        : 'text-emerald-400'
-                    }`}
-                  >
-                    {formatUsd(detailSupplierRow.outstandingDebtUsd)}
+                <div className="text-neutral-400 text-[11px] flex flex-wrap gap-x-3 gap-y-0.5">
+                  <span>
+                    Balance Owed:{' '}
+                    <span
+                      className={`font-mono font-bold ${
+                        detailSupplierRow.outstandingDebtUsd > 0
+                          ? 'text-amber-400'
+                          : 'text-emerald-400'
+                      }`}
+                    >
+                      {formatUsd(detailSupplierRow.outstandingDebtUsd)}
+                    </span>
+                  </span>
+                  <span>
+                    Credit Available:{' '}
+                    <span className="font-mono font-bold text-emerald-400">
+                      {formatUsd(detailSupplierRow.creditAvailableUsd)}
+                    </span>
                   </span>
                 </div>
               </div>
@@ -1850,6 +1906,49 @@ export const PartnersWorkspace: React.FC = () => {
               )}
             </div>
 
+            {/* Returns / Credit Notes History */}
+            <div className="space-y-1.5">
+              <div className="font-bold text-neutral-200 flex items-center gap-1.5">
+                <FileText className="w-3.5 h-3.5 text-amber-400" />
+                <span>
+                  Returns / Credit Notes ({supplierReturns.filter((r) => r.supplierId === detailSupplierRow.supplier.id).length})
+                </span>
+              </div>
+              {supplierReturns.filter((r) => r.supplierId === detailSupplierRow.supplier.id).length === 0 ? (
+                <p className="text-neutral-500 text-[11px] bg-neutral-950 border border-neutral-800 rounded-xl p-2.5">
+                  No returns / credit notes issued to this supplier yet.
+                </p>
+              ) : (
+                <div className="max-h-36 overflow-y-auto space-y-1">
+                  {supplierReturns
+                    .filter((r) => r.supplierId === detailSupplierRow.supplier.id)
+                    .map((r) => (
+                      <div
+                        key={r.id}
+                        className="bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono font-bold text-white">
+                            {r.creditNoteNumber} · {r.status}
+                          </div>
+                          <div className="text-[11px] text-neutral-400">
+                            GRV: {r.grnNumber} · {new Date(r.createdAt).toLocaleDateString()}
+                          </div>
+                        </div>
+                        <div className="text-right font-mono shrink-0">
+                          <div className="font-bold text-amber-400">{formatUsd(r.totalCreditUsd)}</div>
+                          {r.addedToCreditBalanceUsd > 0 && r.status === 'COMPLETED' && (
+                            <div className="text-[10px] text-emerald-400">
+                              +{formatUsd(r.addedToCreditBalanceUsd)} Credit
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+
             {/* Supplier Payment History */}
             <div className="space-y-1.5">
               <div className="font-bold text-neutral-200 flex items-center gap-1.5">
@@ -1869,8 +1968,14 @@ export const PartnersWorkspace: React.FC = () => {
                     >
                       <div className="min-w-0">
                         <div className="font-semibold text-white">
-                          {tx.type === 'GRV_CREDIT' ? 'GRV Credit Balance' : 'Debt Payment'} (
-                          {tx.method})
+                          {tx.type === 'GRV_CREDIT'
+                            ? 'GRV Credit Balance'
+                            : tx.type === 'CREDIT_NOTE'
+                            ? 'Credit Note'
+                            : tx.type === 'RETURN'
+                            ? 'Return Reversal'
+                            : 'Debt Payment'}{' '}
+                          ({tx.method})
                         </div>
                         <div className="text-[11px] text-neutral-400">
                           {new Date(tx.createdAt).toLocaleString()}
@@ -1879,7 +1984,9 @@ export const PartnersWorkspace: React.FC = () => {
                       </div>
                       <span
                         className={`font-mono font-bold shrink-0 ${
-                          tx.type === 'GRV_CREDIT' ? 'text-amber-400' : 'text-emerald-400'
+                          tx.type === 'GRV_CREDIT' || tx.type === 'RETURN'
+                            ? 'text-amber-400'
+                            : 'text-emerald-400'
                         }`}
                       >
                         {formatUsd(tx.amountUsd)}

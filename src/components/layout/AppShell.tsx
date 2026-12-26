@@ -17,6 +17,7 @@ import {
   PackageCheck,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Settings,
   ShoppingCart,
   Star,
@@ -119,6 +120,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   }> = [
     { tab: 'ORDERS', label: 'Purchase Orders', icon: Truck, allowed: activePermissions.canManageOrders },
     { tab: 'GRV', label: 'Receive GRV', icon: PackageCheck, allowed: activePermissions.canManageGrv },
+    { tab: 'SUPPLIER_RETURNS', label: 'Returns / Credit Notes', icon: RotateCcw, allowed: activePermissions.canManageGrv || activePermissions.canManageOrders },
     { tab: 'PRODUCTION', label: 'Production', icon: ChefHat, allowed: activePermissions.canManageProducts },
     { tab: 'PROMOTIONS', label: 'Promotions', icon: Tag, allowed: true },
     {
@@ -434,6 +436,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             [
               'ORDERS',
               'GRV',
+              'SUPPLIER_RETURNS',
               'PRODUCTION',
               'PROMOTIONS',
               'QUOTATIONS',

@@ -1,4 +1,4 @@
-import { ExpenseRecord, Sale, ShiftSession } from '../types/retail';
+import { CustomerReturn, ExpenseRecord, Sale, ShiftSession } from '../types/retail';
 import { getExpenseDateKey, isExpenseActiveInReports } from './financialReports';
 import { round2 } from './packUtils';
 import { toLocalDateKey } from './stockReport';
@@ -16,8 +16,13 @@ export interface DailySummaryData {
   subtotalUsd: number;
   discountTotalUsd: number;
   grossSalesUsd: number;
+  returnsCount: number;
+  lessReturnsUsd: number;
+  netSalesUsd: number;
+  cashRefundsUsd: number;
   cogsUsd: number;
   grossProfitUsd: number;
+  lessReturnsProfitUsd: number;
   grossProfitPct: number;
   paidSalesUsd: number;
   creditChargedUsd: number;
@@ -39,13 +44,18 @@ export function computeDailySummary({
   sales,
   expenses,
   shifts,
+  customerReturns = [],
 }: {
   date: string;
   sales: Sale[];
   expenses: ExpenseRecord[];
   shifts: ShiftSession[];
+  customerReturns?: CustomerReturn[];
 }): DailySummaryData {
   const daySales = sales.filter((s) => toLocalDateKey(s.createdAt) === date);
+  const dayReturns = customerReturns.filter(
+    (r) => r.status === 'COMPLETED' && toLocalDateKey(r.createdAt) === date
+  );
   const dayExpenses = expenses.filter(
     (e) => getExpenseDateKey(e) === date && isExpenseActiveInReports(e)
   );
@@ -101,13 +111,27 @@ export function computeDailySummary({
     });
   });
 
+  const lessReturnsUsd = round2(
+    dayReturns.reduce((s, r) => s + (Number(r.totalReturnUsd) || 0), 0)
+  );
+  const cashRefundsUsd = round2(
+    dayReturns.reduce((s, r) => s + (Number(r.cashRefundUsd) || 0), 0)
+  );
+  const lessReturnsProfitUsd = round2(
+    dayReturns.reduce((s, r) => s + (Number(r.totalProfitReversedUsd) || 0), 0)
+  );
+  const returnsCostReversalUsd = round2(
+    dayReturns.reduce((s, r) => s + (Number(r.totalCostUsd) || 0), 0)
+  );
+
   subtotalUsd = round2(subtotalUsd);
   discountTotalUsd = round2(discountTotalUsd);
   grossSalesUsd = round2(grossSalesUsd);
-  cogsUsd = round2(cogsUsd);
-  const grossProfitUsd = round2(grossSalesUsd - cogsUsd);
+  const netSalesUsd = round2(Math.max(0, grossSalesUsd - lessReturnsUsd));
+  cogsUsd = round2(Math.max(0, cogsUsd - returnsCostReversalUsd));
+  const grossProfitUsd = round2(grossSalesUsd - cogsUsd - lessReturnsUsd);
   const grossProfitPct =
-    grossSalesUsd > 0 ? round2((grossProfitUsd / grossSalesUsd) * 100) : 0;
+    netSalesUsd > 0 ? round2((grossProfitUsd / netSalesUsd) * 100) : 0;
 
   let totalExpensesUsd = 0;
   let cashExpensesUsd = 0;
@@ -128,7 +152,7 @@ export function computeDailySummary({
   const expectedCashUsd = round2(
     dayShifts.length > 0
       ? dayShifts.reduce((s, sh) => s + (Number(sh.expectedCashUsd) || 0), 0)
-      : openingFloatUsd + cashSalesUsd
+      : openingFloatUsd + cashSalesUsd - cashRefundsUsd
   );
   const countedCashUsd = round2(
     closedShifts.reduce((s, sh) => s + (Number(sh.closingCountedUsd) || 0), 0)
@@ -137,7 +161,8 @@ export function computeDailySummary({
     closedShifts.length > 0
       ? round2(
           closedShifts.reduce(
-            (s, sh) => s + ((Number(sh.closingCountedUsd) || 0) - (Number(sh.expectedCashUsd) || 0)),
+            (s, sh) =>
+              s + ((Number(sh.closingCountedUsd) || 0) - (Number(sh.expectedCashUsd) || 0)),
             0
           )
         )
@@ -158,8 +183,13 @@ export function computeDailySummary({
     subtotalUsd,
     discountTotalUsd,
     grossSalesUsd,
+    returnsCount: dayReturns.length,
+    lessReturnsUsd,
+    netSalesUsd,
+    cashRefundsUsd,
     cogsUsd,
     grossProfitUsd,
+    lessReturnsProfitUsd,
     grossProfitPct,
     paidSalesUsd: round2(paidSalesUsd),
     creditChargedUsd: round2(creditChargedUsd),
@@ -173,6 +203,6 @@ export function computeDailySummary({
     expectedCashUsd,
     countedCashUsd,
     cashVarianceUsd,
-    netCashFlowUsd: round2(cashSalesUsd - cashExpensesUsd),
+    netCashFlowUsd: round2(cashSalesUsd - cashRefundsUsd - cashExpensesUsd),
   };
 }

@@ -478,6 +478,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       expenseApprovalMode: draft.expenseApprovalMode || 'ALL',
       expenseApprovalLimitUsd: Math.max(0, Number(draft.expenseApprovalLimitUsd ?? 20) || 0),
       allowNegativeStock: Boolean(draft.allowNegativeStock),
+      cashRefundManagerPinLimitUsd: Math.max(
+        0,
+        Number(draft.cashRefundManagerPinLimitUsd ?? 20) || 0
+      ),
     });
     notify('Shop Profile & Receipt settings saved.');
   };
@@ -1063,24 +1067,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 {activeUser?.role === 'ADMIN' && (
-                  <label className="mt-2 flex items-start gap-2.5 p-2.5 rounded-xl bg-neutral-950 border border-neutral-800 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(draft.allowNegativeStock)}
-                      onChange={(e) =>
-                        setDraft((d) => ({ ...d, allowNegativeStock: e.target.checked }))
-                      }
-                      className="mt-0.5 w-4 h-4 accent-emerald-500 rounded"
-                    />
-                    <span className="text-[12px] leading-snug">
-                      <span className="font-bold text-white block">
-                        Allow Negative Stock at POS (Admin Override)
+                  <div className="mt-2 space-y-2">
+                    <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-neutral-950 border border-neutral-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draft.allowNegativeStock)}
+                        onChange={(e) =>
+                          setDraft((d) => ({ ...d, allowNegativeStock: e.target.checked }))
+                        }
+                        className="mt-0.5 w-4 h-4 accent-emerald-500 rounded"
+                      />
+                      <span className="text-[12px] leading-snug">
+                        <span className="font-bold text-white block">
+                          Allow Negative Stock at POS (Admin Override)
+                        </span>
+                        <span className="text-[11px] text-neutral-400">
+                          When unchecked (default), POS blocks sales when stock is insufficient.
+                        </span>
                       </span>
-                      <span className="text-[11px] text-neutral-400">
-                        When unchecked (default), POS blocks sales when stock is insufficient.
-                      </span>
-                    </span>
-                  </label>
+                    </label>
+
+                    <div className="p-2.5 rounded-xl bg-neutral-950 border border-neutral-800 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[12px] leading-snug">
+                        <span className="font-bold text-white block">
+                          Cash Refund Manager PIN Limit (USD)
+                        </span>
+                        <span className="text-[11px] text-neutral-400">
+                          Cash refunds above this amount at POS require Manager/Admin PIN.
+                        </span>
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={draft.cashRefundManagerPinLimitUsd ?? 20}
+                        onChange={(e) =>
+                          setDraft((d) => ({
+                            ...d,
+                            cashRefundManagerPinLimitUsd: Math.max(0, Number(e.target.value) || 0),
+                          }))
+                        }
+                        className="w-24 min-h-[36px] bg-neutral-900 border border-neutral-700 rounded-lg px-2.5 text-white font-mono text-[13px]"
+                      />
+                    </div>
+                  </div>
                 )}
               </div>
             </div>

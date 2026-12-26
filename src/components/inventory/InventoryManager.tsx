@@ -40,6 +40,9 @@ export const InventoryManager: React.FC = () => {
     products,
     suppliers,
     departments,
+    grns,
+    supplierReturns,
+    customerReturns,
     addProduct,
     updateProduct,
     bulkRenameProducts,
@@ -276,6 +279,90 @@ export const InventoryManager: React.FC = () => {
         isProductLinkedToSupplier(p, detailSupplier.id)
     );
   }, [products, detailProduct, detailSupplier]);
+
+  const detailStockMovements = useMemo(() => {
+    if (!detailProduct) return [];
+    const entries: Array<{
+      id: string;
+      date: string;
+      label: string;
+      docRef: string;
+      subText: string;
+      qtyText: string;
+      tone: 'in' | 'out' | 'neutral';
+    }> = [];
+
+    grns.forEach((g) => {
+      const matched = g.items.filter((it) => it.productId === detailProduct.id);
+      if (matched.length === 0) return;
+      const totalQty = matched.reduce((sum, it) => sum + (Number(it.qtyUnits) || 0), 0);
+      entries.push({
+        id: `grv-${g.id}`,
+        date: g.createdAt,
+        label: 'GRV In',
+        docRef: g.grnNumber,
+        subText: g.supplierName,
+        qtyText: `+${totalQty} u`,
+        tone: 'in',
+      });
+    });
+
+    supplierReturns
+      .filter((r) => r.status === 'COMPLETED')
+      .forEach((r) => {
+        const matched = r.items.filter((it) => it.productId === detailProduct.id);
+        if (matched.length === 0) return;
+        const totalQty = matched.reduce((sum, it) => sum + (Number(it.qtyUnits) || 0), 0);
+        entries.push({
+          id: `srtn-${r.id}`,
+          date: r.createdAt,
+          label: 'Return Out',
+          docRef: r.creditNoteNumber,
+          subText: r.supplierName,
+          qtyText: `-${totalQty} u`,
+          tone: 'out',
+        });
+      });
+
+    customerReturns
+      .filter((r) => r.status === 'COMPLETED')
+      .forEach((r) => {
+        const matched = r.items.filter((it) => it.productId === detailProduct.id);
+        if (matched.length === 0) return;
+        const goodQty = matched
+          .filter((it) => it.condition === 'GOOD_FOR_RESALE')
+          .reduce((sum, it) => sum + (Number(it.qtyUnits) || 0), 0);
+        const dmgQty = matched
+          .filter((it) => it.condition !== 'GOOD_FOR_RESALE')
+          .reduce((sum, it) => sum + (Number(it.qtyUnits) || 0), 0);
+        if (goodQty > 0) {
+          entries.push({
+            id: `crtn-good-${r.id}`,
+            date: r.createdAt,
+            label: 'Cust Return In',
+            docRef: r.returnNumber,
+            subText: r.customerName || 'Walk-in',
+            qtyText: `+${goodQty} u`,
+            tone: 'in',
+          });
+        }
+        if (dmgQty > 0) {
+          entries.push({
+            id: `crtn-dmg-${r.id}`,
+            date: r.createdAt,
+            label: 'Cust Return Damaged',
+            docRef: r.returnNumber,
+            subText: 'Not restocked',
+            qtyText: `${dmgQty} u`,
+            tone: 'neutral',
+          });
+        }
+      });
+
+    return entries
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+      .slice(0, 20);
+  }, [detailProduct, grns, supplierReturns, customerReturns]);
 
   return (
     <div className="space-y-3">
@@ -832,6 +919,47 @@ export const InventoryManager: React.FC = () => {
                 <p className="text-amber-300 font-semibold">
                   No Supplier linked (edit product to assign a Supplier).
                 </p>
+              )}
+            </div>
+
+            {/* Stock Movement History (GRV In / Return Out) */}
+            <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-2 text-[12px]">
+              <div className="text-neutral-300 font-bold">
+                Stock Movement History ({detailStockMovements.length})
+              </div>
+              {detailStockMovements.length === 0 ? (
+                <p className="text-[11px] text-neutral-500">
+                  No GRV or return movements recorded for this product yet.
+                </p>
+              ) : (
+                <div className="space-y-1 max-h-40 overflow-y-auto">
+                  {detailStockMovements.map((mv) => (
+                    <div
+                      key={mv.id}
+                      className="bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-neutral-100 text-[11px] truncate">
+                          {mv.label} · <span className="font-mono text-neutral-300">{mv.docRef}</span>
+                        </div>
+                        <div className="text-[10px] text-neutral-400 truncate">
+                          {new Date(mv.date).toLocaleDateString()} · {mv.subText}
+                        </div>
+                      </div>
+                      <span
+                        className={`font-mono font-bold text-[11px] shrink-0 ${
+                          mv.tone === 'in'
+                            ? 'text-emerald-400'
+                            : mv.tone === 'out'
+                            ? 'text-rose-400'
+                            : 'text-amber-400'
+                        }`}
+                      >
+                        {mv.qtyText}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
 

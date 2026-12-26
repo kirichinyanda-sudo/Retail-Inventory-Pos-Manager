@@ -119,9 +119,21 @@ interface CartRow {
 
 export interface PosRegisterProps {
   posOnlyMode?: boolean;
+  pendingExchangeCredit?: {
+    returnId: string;
+    returnNumber: string;
+    amountUsd: number;
+    customerId: string;
+    customerName: string;
+  } | null;
+  onClearExchangeCredit?: () => void;
 }
 
-export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false }) => {
+export const PosRegister: React.FC<PosRegisterProps> = ({
+  posOnlyMode = false,
+  pendingExchangeCredit = null,
+  onClearExchangeCredit,
+}) => {
   const {
     products,
     customers,
@@ -132,6 +144,7 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
     deviceTill,
     activePermissions,
     recordSale,
+    linkExchangeReturnToSale,
     holdSaleForDiscountApproval,
     approveHeldSaleWithPin,
     rejectHeldSale,
@@ -544,8 +557,17 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
       ? round2(Math.min(selectedCustomer.advanceDepositUsd, totalUsd))
       : 0;
 
+  const exchangeAppliedUsd = pendingExchangeCredit
+    ? round2(Math.min(pendingExchangeCredit.amountUsd, Math.max(0, totalUsd - depositAppliedUsd)))
+    : 0;
+  const exchangeLeftoverUsd = pendingExchangeCredit
+    ? round2(Math.max(0, pendingExchangeCredit.amountUsd - exchangeAppliedUsd))
+    : 0;
+
   const splitSumUsd = round2(splitTenders.reduce((s, t) => s + t.amountUsd, 0));
-  const remainingDueUsd = round2(Math.max(0, totalUsd - depositAppliedUsd - splitSumUsd));
+  const remainingDueUsd = round2(
+    Math.max(0, totalUsd - depositAppliedUsd - exchangeAppliedUsd - splitSumUsd)
+  );
   const cashTenderSummary = useMemo(
     () =>
       computeCashTenderSummary({
@@ -672,6 +694,15 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
     }
 
     let finalTenders = [...splitTenders];
+    if (exchangeAppliedUsd > 0 && pendingExchangeCredit) {
+      finalTenders.push({
+        method: 'Exchange' as PaymentMethod,
+        currency: 'USD',
+        amount: exchangeAppliedUsd,
+        amountUsd: exchangeAppliedUsd,
+        reference: pendingExchangeCredit.returnNumber,
+      });
+    }
     let creditChargedUsd = 0;
 
     if (method === 'Credit') {
@@ -827,6 +858,10 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
       });
 
       setCompletedSale(sale);
+      if (pendingExchangeCredit) {
+        linkExchangeReturnToSale(pendingExchangeCredit.returnId, sale.id, sale.receiptNumber);
+        onClearExchangeCredit?.();
+      }
       resetCartState();
     } catch (err) {
       setErrorMsg(
@@ -1547,10 +1582,39 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
               </div>
             )}
 
+            {pendingExchangeCredit && (
+              <div className="shrink-0 bg-amber-950/60 border border-amber-600/80 rounded-lg px-2 py-1.5 text-[10px] text-amber-100 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold truncate">
+                    Exchange Credit ({pendingExchangeCredit.returnNumber}):{' '}
+                    <span className="font-mono text-emerald-300">
+                      -{formatUsd(exchangeAppliedUsd)}
+                    </span>{' '}
+                    / {formatUsd(pendingExchangeCredit.amountUsd)}
+                  </div>
+                  <div className="text-amber-200/90 font-mono">
+                    {remainingDueUsd > 0
+                      ? `Customer pays difference: ${formatUsd(remainingDueUsd)}`
+                      : `Fully covered${exchangeLeftoverUsd > 0 ? ` · Balance due to customer: ${formatUsd(exchangeLeftoverUsd)}` : ''}`}
+                  </div>
+                </div>
+                {onClearExchangeCredit && (
+                  <button
+                    type="button"
+                    onClick={onClearExchangeCredit}
+                    className="p-0.5 text-amber-300 hover:text-white cursor-pointer shrink-0"
+                    title="Clear exchange credit banner"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
             {selectedCustomer && selectedCustomer.advanceDepositUsd > 0 && (
               <label className="shrink-0 flex items-center justify-between bg-emerald-950/40 border border-emerald-800/60 rounded-lg px-2 py-1 text-[10px] cursor-pointer">
                 <span className="text-emerald-200 font-semibold truncate">
-                  Apply Deposit ({formatUsd(selectedCustomer.advanceDepositUsd)})
+                  Apply Credit / Deposit ({formatUsd(selectedCustomer.advanceDepositUsd)})
                 </span>
                 <input
                   type="checkbox"

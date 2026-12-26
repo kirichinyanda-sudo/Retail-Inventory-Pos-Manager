@@ -11,6 +11,7 @@ import { PosWorkspace } from './components/pos/PosWorkspace';
 import { InventoryManager } from './components/inventory/InventoryManager';
 import { PurchaseOrdersView } from './components/orders/PurchaseOrdersView';
 import { GrnManager } from './components/grv/GrnManager';
+import { SupplierReturnsView } from './components/grv/SupplierReturnsView';
 import { PartnersWorkspace } from './components/partners/PartnersWorkspace';
 import { PromotionsView } from './components/promotions/PromotionsView';
 import { QuotationsView } from './components/quotations/QuotationsView';
@@ -294,6 +295,12 @@ const MusoPosContent: React.FC = () => {
       case 'GRV':
         return activePermissions.canManageGrv ? (
           <GrnManager />
+        ) : (
+          <DashboardView onNavigate={navigateTo} />
+        );
+      case 'SUPPLIER_RETURNS':
+        return activePermissions.canManageGrv || activePermissions.canManageOrders ? (
+          <SupplierReturnsView />
         ) : (
           <DashboardView onNavigate={navigateTo} />
         );

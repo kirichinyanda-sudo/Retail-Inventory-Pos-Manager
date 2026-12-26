@@ -10,6 +10,7 @@ import {
 } from '../../utils/excelExport';
 import { formatUsd, round2 } from '../../utils/packUtils';
 import { downloadBalancesSummarisedPdf, downloadGrnPdf } from '../../utils/pdfExport';
+import { computePurchasesWithReturns } from '../../utils/returnsUtils';
 import {
   getMonthStartLocalDateKey,
   getTodayLocalDateKey,
@@ -26,6 +27,7 @@ export const SupplierGrvReportView: React.FC = () => {
     sales,
     customerTransactions,
     grns,
+    supplierReturns,
     supplierTransactions,
     products,
     departments,
@@ -98,14 +100,37 @@ export const SupplierGrvReportView: React.FC = () => {
     });
   }, [grns, dateFrom, dateTo, departmentFilter, productDeptMap]);
 
+  const filteredSupplierReturns = useMemo(() => {
+    const fromKey = dateFrom || '0000-01-01';
+    const toKey = dateTo || '9999-12-31';
+    const deptClean = departmentFilter.trim().toLowerCase();
+    return supplierReturns.filter((r) => {
+      const dk = toLocalDateKey(r.createdAt);
+      if (dk < fromKey || dk > toKey) return false;
+      if (deptClean !== 'all') {
+        const hasDept = r.items.some(
+          (it) => (productDeptMap.get(it.productId) || 'other') === deptClean
+        );
+        if (!hasDept) return false;
+      }
+      return true;
+    });
+  }, [supplierReturns, dateFrom, dateTo, departmentFilter, productDeptMap]);
+
   const grvTotals = useMemo(() => {
-    const totalCost = round2(filteredGrns.reduce((s, g) => s + (Number(g.totalCostUsd) || 0), 0));
+    const purchases = computePurchasesWithReturns(filteredGrns, filteredSupplierReturns);
     const totalPaid = round2(filteredGrns.reduce((s, g) => s + (Number(g.paidUsd) || 0), 0));
     const totalCredit = round2(
       filteredGrns.reduce((s, g) => s + (Number(g.creditBalanceUsd) || 0), 0)
     );
-    return { totalCost, totalPaid, totalCredit };
-  }, [filteredGrns]);
+    return {
+      grossPurchasesUsd: purchases.grossPurchasesUsd,
+      lessReturnsUsd: purchases.lessReturnsUsd,
+      netPurchasesUsd: purchases.netPurchasesUsd,
+      totalPaid,
+      totalCredit,
+    };
+  }, [filteredGrns, filteredSupplierReturns]);
 
   return (
     <div className="space-y-3">
@@ -254,20 +279,35 @@ export const SupplierGrvReportView: React.FC = () => {
         <div className="space-y-2.5">
           <div className="grid grid-cols-3 gap-2 text-[12px]">
             <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-2.5">
-              <span className="text-[11px] text-neutral-400 block">GRV Total Cost</span>
+              <span className="text-[11px] text-neutral-400 block">Gross Purchases</span>
               <span className="text-[15px] font-extrabold font-mono text-white">
-                {formatUsd(grvTotals.totalCost)}
+                {formatUsd(grvTotals.grossPurchasesUsd)}
               </span>
             </div>
             <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-2.5">
-              <span className="text-[11px] text-neutral-400 block">Paid at Receipt</span>
+              <span className="text-[11px] text-neutral-400 block">Less Returns</span>
+              <span className="text-[15px] font-extrabold font-mono text-rose-400">
+                -{formatUsd(grvTotals.lessReturnsUsd)}
+              </span>
+            </div>
+            <div className="bg-neutral-900 border border-emerald-800/60 rounded-xl p-2.5">
+              <span className="text-[11px] text-neutral-400 block">Net Purchases</span>
               <span className="text-[15px] font-extrabold font-mono text-emerald-400">
+                {formatUsd(grvTotals.netPurchasesUsd)}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-[12px]">
+            <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-2.5">
+              <span className="text-[11px] text-neutral-400 block">Paid at Receipt</span>
+              <span className="text-[14px] font-extrabold font-mono text-emerald-400">
                 {formatUsd(grvTotals.totalPaid)}
               </span>
             </div>
             <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-2.5">
               <span className="text-[11px] text-neutral-400 block">Credit Balance</span>
-              <span className="text-[15px] font-extrabold font-mono text-amber-400">
+              <span className="text-[14px] font-extrabold font-mono text-amber-400">
                 {formatUsd(grvTotals.totalCredit)}
               </span>
             </div>

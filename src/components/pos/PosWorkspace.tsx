@@ -10,6 +10,7 @@ import {
   Monitor,
   Play,
   Receipt,
+  RotateCcw,
   Search,
   ShoppingCart,
   X,
@@ -21,10 +22,11 @@ import { formatUsd, round2 } from '../../utils/packUtils';
 import { navigateToAppRoute } from '../../utils/publicRoutes';
 import { getTodayLocalDateKey, toLocalDateKey } from '../../utils/stockReport';
 import { MusoPosMark } from '../branding/MusoPosLogo';
+import { CustomerReturnsView, PendingExchangeCredit } from './CustomerReturnsView';
 import { PosRegister } from './PosRegister';
 import { ReceiptModal } from './ReceiptModal';
 
-type PosTabKey = 'SELL' | 'MY_RECEIPTS' | 'MY_SHIFT';
+type PosTabKey = 'SELL' | 'MY_RECEIPTS' | 'RETURNS' | 'MY_SHIFT';
 
 interface PosWorkspaceProps {
   deniedNotice?: string | null;
@@ -41,6 +43,7 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
     deviceTill,
     saveDeviceTillName,
     sales,
+    customerReturns,
     shifts,
     isOnline,
     isSyncing,
@@ -52,6 +55,8 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
   } = useRetail();
 
   const [tab, setTab] = useState<PosTabKey>('SELL');
+  const [pendingExchangeCredit, setPendingExchangeCredit] =
+    useState<PendingExchangeCredit | null>(null);
   const [tillInput, setTillInput] = useState(deviceTill?.tillName || '');
   const [tillError, setTillError] = useState('');
   const [receiptQuery, setReceiptQuery] = useState('');
@@ -175,8 +180,35 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
       cashSalesUsd = round2(cashSalesUsd + netCashForSale);
     });
 
+    const shiftCashRefundsUsd = myOpenShift
+      ? round2(
+          customerReturns
+            .filter(
+              (r) =>
+                r.status === 'COMPLETED' &&
+                r.shiftId === myOpenShift.id &&
+                r.cashierId === activeUser?.id
+            )
+            .reduce((s, r) => s + (Number(r.cashRefundUsd) || 0), 0)
+        )
+      : 0;
+    const shiftReturnsTotalUsd = myOpenShift
+      ? round2(
+          customerReturns
+            .filter(
+              (r) =>
+                r.status === 'COMPLETED' &&
+                r.shiftId === myOpenShift.id &&
+                r.cashierId === activeUser?.id
+            )
+            .reduce((s, r) => s + (Number(r.totalReturnUsd) || 0), 0)
+        )
+      : 0;
+
     const openingFloat = myOpenShift ? myOpenShift.openingFloatUsd : 0;
-    const expectedCashInDrawerUsd = round2(openingFloat + cashSalesUsd);
+    const expectedCashInDrawerUsd = round2(
+      Math.max(0, openingFloat + cashSalesUsd - shiftCashRefundsUsd)
+    );
 
     return {
       cashSalesUsd,
@@ -187,9 +219,11 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
       bankSalesUsd,
       creditSalesUsd,
       totalSalesUsd,
+      cashRefundsUsd: shiftCashRefundsUsd,
+      returnsTotalUsd: shiftReturnsTotalUsd,
       expectedCashInDrawerUsd,
     };
-  }, [myShiftSales, myOpenShift]);
+  }, [myShiftSales, myOpenShift, customerReturns, activeUser?.id]);
 
   const handleSaveTillName = (e: React.FormEvent) => {
     e.preventDefault();
@@ -315,11 +349,11 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
         </div>
 
         {/* Single-Row Non-Wrapping Tabs */}
-        <div className="max-w-6xl mx-auto grid grid-cols-3 gap-1">
+        <div className="max-w-6xl mx-auto grid grid-cols-4 gap-1">
           <button
             type="button"
             onClick={() => setTab('SELL')}
-            className={`h-8 px-1 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap overflow-hidden ${
+            className={`h-8 px-1 rounded-lg text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap overflow-hidden ${
               tab === 'SELL'
                 ? 'bg-emerald-600 border-emerald-500 text-white'
                 : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:text-white'
@@ -332,20 +366,33 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => setTab('MY_RECEIPTS')}
-            className={`h-8 px-1 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap overflow-hidden ${
+            className={`h-8 px-1 rounded-lg text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap overflow-hidden ${
               tab === 'MY_RECEIPTS'
                 ? 'bg-emerald-600 border-emerald-500 text-white'
                 : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:text-white'
             }`}
           >
             <Receipt className="w-3 h-3 shrink-0" />
-            <span className="truncate">My Receipts ({myReceipts.length})</span>
+            <span className="truncate">Receipts ({myReceipts.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab('RETURNS')}
+            className={`h-8 px-1 rounded-lg text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap overflow-hidden ${
+              tab === 'RETURNS'
+                ? 'bg-amber-600 border-amber-500 text-white'
+                : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:text-white'
+            }`}
+          >
+            <RotateCcw className="w-3 h-3 shrink-0" />
+            <span className="truncate">Returns</span>
           </button>
 
           <button
             type="button"
             onClick={() => setTab('MY_SHIFT')}
-            className={`h-8 px-1 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap overflow-hidden ${
+            className={`h-8 px-1 rounded-lg text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap overflow-hidden ${
               tab === 'MY_SHIFT'
                 ? 'bg-emerald-600 border-emerald-500 text-white'
                 : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:text-white'
@@ -381,7 +428,22 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
 
       {/* Workspace Body */}
       <main className="flex-1 min-h-0 overflow-hidden flex flex-col w-full max-w-6xl mx-auto px-2 sm:px-3 pt-1.5 print:overflow-visible">
-        {tab === 'SELL' && <PosRegister posOnlyMode />}
+        {tab === 'SELL' && (
+          <PosRegister
+            posOnlyMode
+            pendingExchangeCredit={pendingExchangeCredit}
+            onClearExchangeCredit={() => setPendingExchangeCredit(null)}
+          />
+        )}
+
+        {tab === 'RETURNS' && (
+          <CustomerReturnsView
+            onStartExchange={(credit) => {
+              setPendingExchangeCredit(credit);
+              setTab('SELL');
+            }}
+          />
+        )}
 
         {tab === 'MY_RECEIPTS' && (
           <div className="flex-1 min-h-0 overflow-y-auto pb-6 space-y-3">
@@ -611,6 +673,12 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
                       <span>My Total Sales ({myShiftSales.length} receipts)</span>
                       <span>{formatUsd(myShiftSummary.totalSalesUsd)}</span>
                     </div>
+                    {myShiftSummary.returnsTotalUsd > 0 && (
+                      <div className="flex justify-between text-amber-400 font-bold text-[12px]">
+                        <span>Less Returns (Cash Refund: {formatUsd(myShiftSummary.cashRefundsUsd)})</span>
+                        <span>-{formatUsd(myShiftSummary.returnsTotalUsd)}</span>
+                      </div>
+                    )}
                     <div className="border-t border-neutral-800 pt-1.5 flex justify-between text-white font-extrabold text-[13px]">
                       <span>Expected Cash in Drawer</span>
                       <span>{formatUsd(myShiftSummary.expectedCashInDrawerUsd)}</span>
